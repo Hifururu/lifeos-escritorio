@@ -4,13 +4,20 @@
 //! navegador no puede: la isla de Mane siempre visible arriba al centro, avisos del sistema con sonido, un atajo de
 //! teclado, el ícono en la bandeja y abrirse sola al prender el computador.
 
-use std::{fs, path::PathBuf, sync::Mutex};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, LogicalSize, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent, Wry,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -37,16 +44,20 @@ struct Ajustes {
     atajo: String,
     isla: bool,
     silencio: bool,
+    /// Dónde dejaste a Mane (en píxeles de pantalla): centro horizontal y borde de arriba. Sin valor = arriba al centro.
+    pos: Option<(i32, i32)>,
 }
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { atajo: ATAJOS[0].0.into(), isla: true, silencio: false }
+        Self { atajo: ATAJOS[0].0.into(), isla: true, silencio: false, pos: None }
     }
 }
 
 struct Estado {
     ajustes: Mutex<Ajustes>,
+    /// Solo se recuerda la posición mientras tú arrastras a Mane (no cuando la app la acomoda sola).
+    arrastrando: AtomicBool,
     menu: Mutex<Option<Marcas>>,
 }
 
@@ -169,14 +180,49 @@ fn crear_principal(app: &AppHandle, visible: bool) -> tauri::Result<()> {
 /// Altura desde arriba de la pantalla: en Mac queda bajo la barra de menú.
 const ARRIBA: f64 = if cfg!(target_os = "macos") { 34.0 } else { 4.0 };
 
+/// Pone la isla donde la dejaste (en cualquier monitor) o, si no, arriba al centro de la pantalla principal.
+/// `ancho` va en puntos de la página; se pasa a píxeles con la escala de la ventana.
 fn centrar_isla(w: &WebviewWindow, ancho: f64) {
-    let monitor = w.current_monitor().ok().flatten().or_else(|| w.primary_monitor().ok().flatten());
+    w.app_handle().state::<Estado>().arrastrando.store(false, Ordering::SeqCst);
+    let escala = w.scale_factor().unwrap_or(1.0);
+    let ancho_px = (ancho * escala).round() as i32;
+    let guardada = w.app_handle().state::<Estado>().ajustes.lock().unwrap().pos;
+    let monitores = w.available_monitors().unwrap_or_default();
+    if let Some((cx, arriba)) = guardada {
+        let en_pantalla = monitores.iter().any(|m| {
+            let (p, t) = (m.position(), m.size());
+            cx >= p.x && cx < p.x + t.width as i32 && arriba >= p.y - 20 && arriba < p.y + t.height as i32 - 40
+        });
+        if en_pantalla {
+            let _ = w.set_position(PhysicalPosition::new(cx - ancho_px / 2, arriba));
+            return;
+        }
+    }
+    let monitor = w.primary_monitor().ok().flatten().or_else(|| w.current_monitor().ok().flatten());
     if let Some(m) = monitor {
-        let escala = m.scale_factor();
-        let mx = m.position().x as f64 / escala;
-        let my = m.position().y as f64 / escala;
-        let mw = m.size().width as f64 / escala;
-        let _ = w.set_position(LogicalPosition::new(mx + (mw - ancho) / 2.0, my + ARRIBA));
+        let (p, t) = (m.position(), m.size());
+        let arriba = p.y + (ARRIBA * m.scale_factor()).round() as i32;
+        let _ = w.set_position(PhysicalPosition::new(p.x + (t.width as i32 - ancho_px) / 2, arriba));
+    }
+}
+
+/// Al soltar a Mane (o moverla), se recuerda dónde quedó: el centro de la esfera y el borde de arriba.
+fn recordar_isla(w: &WebviewWindow, pos: PhysicalPosition<i32>) {
+    if !w.app_handle().state::<Estado>().arrastrando.load(Ordering::SeqCst) {
+        return;
+    }
+    let ancho = w.outer_size().map(|t| t.width as i32).unwrap_or(0);
+    let app = w.app_handle().clone();
+    let nueva = (pos.x + ancho / 2, pos.y);
+    let cambio = {
+        let estado = app.state::<Estado>();
+        let mut a = estado.ajustes.lock().unwrap();
+        let cambio = a.pos != Some(nueva);
+        a.pos = Some(nueva);
+        cambio
+    };
+    if cambio {
+        guardar_ajustes(&app);
     }
 }
 
@@ -205,6 +251,12 @@ fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         .user_agent(&agente())
         .build()?;
     centrar_isla(&w, 110.0);
+    let w2 = w.clone();
+    w.on_window_event(move |ev| {
+        if let WindowEvent::Moved(pos) = ev {
+            recordar_isla(&w2, *pos);
+        }
+    });
     Ok(())
 }
 
@@ -227,6 +279,15 @@ fn avisar(app: AppHandle, estado: tauri::State<Estado>, titulo: String, texto: S
     #[cfg(target_os = "macos")]
     let aviso = aviso.sound("Glass");
     let _ = aviso.show();
+}
+
+/// Mantener apretada la esfera y moverla: la ventana se arrastra con el mouse (a cualquier monitor).
+#[tauri::command]
+fn arrastrar_isla(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("isla") {
+        app.state::<Estado>().arrastrando.store(true, Ordering::SeqCst);
+        let _ = w.start_dragging();
+    }
 }
 
 /// La isla mide lo que mide la pastilla: así no tapa nada más de la pantalla.
@@ -330,6 +391,15 @@ fn al_menu(app: &AppHandle, id: &str) {
             }
         }
         "salir" => app.exit(0),
+        "centro" => {
+            estado.ajustes.lock().unwrap().pos = None;
+            guardar_ajustes(app);
+            if let Some(w) = app.get_webview_window("isla") {
+                let escala = w.scale_factor().unwrap_or(1.0);
+                let ancho = w.outer_size().map(|t| t.width as f64 / escala).unwrap_or(110.0);
+                centrar_isla(&w, ancho);
+            }
+        }
         "actualizar" => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move { actualizar(app, true).await });
@@ -384,6 +454,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
     let inicio = CheckMenuItemBuilder::with_id("inicio", "Abrir al prender el computador")
         .checked(app.autolaunch().is_enabled().unwrap_or(false))
         .build(app)?;
+    let centro = MenuItemBuilder::with_id("centro", "Volver a Mane al centro").build(app)?;
     let recargar = MenuItemBuilder::with_id("recargar", "Recargar Mane y Life OS").build(app)?;
     let actualizar = MenuItemBuilder::with_id("actualizar", format!("Buscar actualización (v{})", env!("CARGO_PKG_VERSION")))
         .build(app)?;
@@ -391,6 +462,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .item(&abrir)
         .item(&isla)
+        .item(&centro)
         .item(&silencio)
         .separator()
         .item(&sub)
@@ -438,11 +510,11 @@ pub fn run() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![abrir_principal, avisar, ajustar_isla])
+        .invoke_handler(tauri::generate_handler![abrir_principal, avisar, ajustar_isla, arrastrar_isla])
         .setup(|app| {
             let h = app.handle().clone();
             let ajustes = leer_ajustes(&h);
-            app.manage(Estado { ajustes: Mutex::new(ajustes.clone()), menu: Mutex::new(None) });
+            app.manage(Estado { ajustes: Mutex::new(ajustes.clone()), arrastrando: AtomicBool::new(false), menu: Mutex::new(None) });
             // Al prender el computador parte escondida: solo Mane arriba y el ícono en la bandeja.
             let oculta = std::env::args().any(|a| a == "--oculta");
             crear_principal(&h, !oculta)?;

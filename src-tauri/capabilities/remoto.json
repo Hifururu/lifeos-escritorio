@@ -16,6 +16,7 @@
     "core:default",
     "allow-abrir-principal",
     "allow-avisar",
-    "allow-ajustar-isla"
+    "allow-ajustar-isla",
+    "allow-arrastrar-isla"
   ]
 }
