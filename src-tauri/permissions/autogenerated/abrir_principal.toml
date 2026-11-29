@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-abrir-principal"
+description = "Enables the abrir_principal command without any pre-configured scope."
+commands.allow = ["abrir_principal"]
+
+[[permission]]
+identifier = "deny-abrir-principal"
+description = "Denies the abrir_principal command without any pre-configured scope."
+commands.deny = ["abrir_principal"]

@@ -147,12 +147,17 @@ fn crear_principal(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         })
         .build()?;
     let w2 = w.clone();
-    // Cerrar la ventana solo la esconde: la app sigue en la bandeja (y Mane en la isla).
-    w.on_window_event(move |ev| {
-        if let WindowEvent::CloseRequested { api, .. } = ev {
+    let app3 = app.clone();
+    w.on_window_event(move |ev| match ev {
+        // Cerrar la ventana solo la esconde: la app sigue en la bandeja (y Mane en la isla).
+        WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = w2.hide();
+            poner_isla(&app3, true);
         }
+        // Con Life OS al frente, Mane está adentro (la burbuja) y la isla se esconde; al irte a otro programa, vuelve.
+        WindowEvent::Focused(al_frente) => poner_isla(&app3, !al_frente),
+        _ => {}
     });
     Ok(())
 }
@@ -171,10 +176,20 @@ fn centrar_isla(w: &WebviewWindow, ancho: f64) {
     }
 }
 
+/// Muestra u oculta la isla (si está activada en la bandeja). Escondida no habla, para no repetir lo que dice la burbuja.
+fn poner_isla(app: &AppHandle, ver: bool) {
+    let activada = app.state::<Estado>().ajustes.lock().unwrap().isla;
+    if let Some(w) = app.get_webview_window("isla") {
+        let ver = ver && activada;
+        let _ = w.eval(&format!("window.ManeOculta = {};", !ver));
+        let _ = if ver { w.show() } else { w.hide() };
+    }
+}
+
 fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
-    let w = WebviewWindowBuilder::new(app, "isla", WebviewUrl::External(url("/mane/isla?modo=pastilla")))
+    let w = WebviewWindowBuilder::new(app, "isla", WebviewUrl::External(url("/mane/isla?modo=esfera")))
         .title("Mane")
-        .inner_size(320.0, 60.0)
+        .inner_size(110.0, 110.0)
         .transparent(true)
         .decorations(false)
         .shadow(false)
@@ -185,7 +200,7 @@ fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         .visible(visible)
         .user_agent(&agente())
         .build()?;
-    centrar_isla(&w, 320.0);
+    centrar_isla(&w, 110.0);
     Ok(())
 }
 
@@ -242,9 +257,8 @@ fn al_menu(app: &AppHandle, id: &str) {
                 a.isla = !a.isla;
                 a.isla
             };
-            if let Some(w) = app.get_webview_window("isla") {
-                let _ = if si { w.show() } else { w.hide() };
-            }
+            let al_frente = principal(app).map(|w| w.is_focused().unwrap_or(false)).unwrap_or(false);
+            poner_isla(app, si && !al_frente);
             guardar_ajustes(app);
         }
         "silencio" => {
@@ -361,7 +375,7 @@ pub fn run() {
             // Al prender el computador parte escondida: solo Mane arriba y el ícono en la bandeja.
             let oculta = std::env::args().any(|a| a == "--oculta");
             crear_principal(&h, !oculta)?;
-            crear_isla(&h, ajustes.isla)?;
+            crear_isla(&h, ajustes.isla && oculta)?;
             crear_bandeja(&h)?;
             poner_atajo(&h, &ajustes.atajo);
             Ok(())

@@ -1,3 +1,9 @@
 fn main() {
-    tauri_build::build()
+    // Los comandos que la página (vida.hifururu.com) puede pedirle a la app. Las páginas remotas solo pueden usar
+    // los que estén declarados aquí y permitidos en capabilities/remoto.json.
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(&["abrir_principal", "avisar", "ajustar_isla"])),
+    )
+    .expect("no se pudo preparar la app");
 }
