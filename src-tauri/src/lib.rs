@@ -17,9 +17,12 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
 
-const BASE: &str = "https://vida.hifururu.com";
-const DOMINIO: &str = "vida.hifururu.com";
+/// Dirección de Life OS. LIFEOS_BASE solo sirve para probar la app contra un servidor de prueba.
+fn base() -> String {
+    std::env::var("LIFEOS_BASE").unwrap_or_else(|_| "https://vida.hifururu.com".into())
+}
 /// Atajos que se pueden elegir desde el ícono de la bandeja (en Mac, Ctrl = ⌘ y Alt = ⌥).
 const ATAJOS: [(&str, &str); 4] = [
     ("CommandOrControl+Shift+Space", "Ctrl/⌘ + Shift + Espacio"),
@@ -96,11 +99,12 @@ fn agente() -> String {
 }
 
 fn url(ruta: &str) -> Url {
-    Url::parse(&format!("{BASE}{ruta}")).expect("dirección de Life OS")
+    Url::parse(&format!("{}{ruta}", base())).expect("dirección de Life OS")
 }
 
 fn es_de_life_os(u: &Url) -> bool {
-    u.host_str() == Some(DOMINIO) || u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost")
+    let propio = Url::parse(&base()).ok().and_then(|b| b.host_str().map(String::from));
+    u.host_str().map(String::from) == propio || u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost")
 }
 
 fn principal(app: &AppHandle) -> Option<WebviewWindow> {
@@ -230,10 +234,60 @@ fn avisar(app: AppHandle, estado: tauri::State<Estado>, titulo: String, texto: S
 fn ajustar_isla(app: AppHandle, ancho: f64, alto: f64) {
     if let Some(w) = app.get_webview_window("isla") {
         let ancho = ancho.clamp(60.0, 760.0).ceil();
-        let alto = alto.clamp(30.0, 200.0).ceil();
+        let alto = alto.clamp(30.0, 1000.0).ceil();
         let _ = w.set_size(LogicalSize::new(ancho, alto));
         centrar_isla(&w, ancho);
     }
+}
+
+// ---------------------------------------------------------------- actualizaciones solas
+
+fn aviso(app: &AppHandle, texto: &str) {
+    let _ = app.notification().builder().title("Life OS").body(texto).show();
+}
+
+/// Busca una versión nueva en GitHub; si hay, la descarga, la instala y reinicia la app.
+/// `contar` = avisar también cuando no hay nada nuevo (cuando lo pides desde la bandeja).
+async fn actualizar(app: AppHandle, contar: bool) {
+    let revisor = match app.updater() {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    match revisor.check().await {
+        Ok(Some(nueva)) => {
+            aviso(&app, &format!("Instalando la versión {} de Life OS… se reabre sola en un momento.", nueva.version));
+            match nueva.download_and_install(|_, _| {}, || {}).await {
+                Ok(()) => app.restart(),
+                Err(e) => aviso(&app, &format!("No se pudo instalar la actualización: {e}")),
+            }
+        }
+        Ok(None) => {
+            if contar {
+                aviso(&app, &format!("Ya tienes la última versión ({}).", env!("CARGO_PKG_VERSION")));
+            }
+        }
+        Err(e) => {
+            if contar {
+                aviso(&app, &format!("No se pudo revisar si hay actualización: {e}"));
+            }
+        }
+    }
+}
+
+fn revisar_actualizaciones(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // Primero espera a que todo esté abierto; después revisa cada 6 horas.
+        tokio_sleep(20).await;
+        loop {
+            actualizar(app.clone(), false).await;
+            tokio_sleep(6 * 3600).await;
+        }
+    });
+}
+
+async fn tokio_sleep(segundos: u64) {
+    tokio::time::sleep(std::time::Duration::from_secs(segundos)).await;
 }
 
 // ---------------------------------------------------------------- bandeja y atajo
@@ -276,6 +330,17 @@ fn al_menu(app: &AppHandle, id: &str) {
             }
         }
         "salir" => app.exit(0),
+        "actualizar" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { actualizar(app, true).await });
+        }
+        "recargar" => {
+            for etiqueta in ["isla", "principal"] {
+                if let Some(w) = app.get_webview_window(etiqueta) {
+                    let _ = w.eval("location.reload()");
+                }
+            }
+        }
         otro if otro.starts_with("atajo") => {
             if let Some((tecla, _)) = otro[5..].parse::<usize>().ok().and_then(|i| ATAJOS.get(i)) {
                 estado.ajustes.lock().unwrap().atajo = tecla.to_string();
@@ -319,6 +384,9 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
     let inicio = CheckMenuItemBuilder::with_id("inicio", "Abrir al prender el computador")
         .checked(app.autolaunch().is_enabled().unwrap_or(false))
         .build(app)?;
+    let recargar = MenuItemBuilder::with_id("recargar", "Recargar Mane y Life OS").build(app)?;
+    let actualizar = MenuItemBuilder::with_id("actualizar", format!("Buscar actualización (v{})", env!("CARGO_PKG_VERSION")))
+        .build(app)?;
     let salir = MenuItemBuilder::with_id("salir", "Salir").build(app)?;
     let menu = MenuBuilder::new(app)
         .item(&abrir)
@@ -328,6 +396,8 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&sub)
         .item(&inicio)
         .separator()
+        .item(&recargar)
+        .item(&actualizar)
         .item(&salir)
         .build()?;
     *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio });
@@ -357,6 +427,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| mostrar_principal(app, None)))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--oculta"])))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -378,6 +449,7 @@ pub fn run() {
             crear_isla(&h, ajustes.isla && oculta)?;
             crear_bandeja(&h)?;
             poner_atajo(&h, &ajustes.atajo);
+            revisar_actualizaciones(&h);
             Ok(())
         })
         .build(tauri::generate_context!())
