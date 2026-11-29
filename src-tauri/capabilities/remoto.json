@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "remoto",
+  "description": "Life OS (vida.hifururu.com) puede pedirle cosas a la app: avisos, abrir la ventana, acomodar la isla.",
+  "windows": ["principal", "isla"],
+  "remote": { "urls": ["https://vida.hifururu.com/*"] },
+  "permissions": ["core:default"]
+}
