@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-companera-archivo"
+description = "Enables the companera_archivo command without any pre-configured scope."
+commands.allow = ["companera_archivo"]
+
+[[permission]]
+identifier = "deny-companera-archivo"
+description = "Denies the companera_archivo command without any pre-configured scope."
+commands.deny = ["companera_archivo"]

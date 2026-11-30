@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-arrastrar-companera"
+description = "Enables the arrastrar_companera command without any pre-configured scope."
+commands.allow = ["arrastrar_companera"]
+
+[[permission]]
+identifier = "deny-arrastrar-companera"
+description = "Denies the arrastrar_companera command without any pre-configured scope."
+commands.deny = ["arrastrar_companera"]

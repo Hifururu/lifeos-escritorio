@@ -46,11 +46,24 @@ struct Ajustes {
     silencio: bool,
     /// Dónde dejaste a Mane (en píxeles de pantalla): centro horizontal y borde de arriba. Sin valor = arriba al centro.
     pos: Option<(i32, i32)>,
+    /// La compañera del escritorio (el personaje en Spine): si se muestra y dónde la dejaste (esquina de arriba a la izquierda).
+    companera: bool,
+    pos_companera: Option<(i32, i32)>,
+    /// Carpeta con los archivos del personaje. Sin valor = Documentos/Servidor/Life OS escritorio/companera.
+    carpeta_companera: Option<String>,
 }
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { atajo: ATAJOS[0].0.into(), isla: true, silencio: false, pos: None }
+        Self {
+            atajo: ATAJOS[0].0.into(),
+            isla: true,
+            silencio: false,
+            pos: None,
+            companera: true,
+            pos_companera: None,
+            carpeta_companera: None,
+        }
     }
 }
 
@@ -59,6 +72,10 @@ struct Estado {
     /// Solo se recuerda la posición mientras tú arrastras a Mane (no cuando la app la acomoda sola).
     arrastrando: AtomicBool,
     menu: Mutex<Option<Marcas>>,
+    /// Lo mismo para la compañera.
+    arrastrando_companera: AtomicBool,
+    /// La parte de la ventana de la compañera que es "ella" (en puntos de la página): fuera de ahí los clics pasan.
+    zona: Mutex<(f64, f64, f64, f64)>,
 }
 
 /// Las casillas del menú de la bandeja, para mantenerlas al día.
@@ -67,6 +84,7 @@ struct Marcas {
     silencio: CheckMenuItem<Wry>,
     atajos: Vec<CheckMenuItem<Wry>>,
     inicio: CheckMenuItem<Wry>,
+    companera: CheckMenuItem<Wry>,
 }
 
 // ---------------------------------------------------------------- ajustes guardados
@@ -260,6 +278,208 @@ fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- la compañera del escritorio
+//
+// Un personaje animado en Spine que vive en una ventanita transparente, siempre encima. La página (src/companera.html)
+// mira qué programa tienes adelante y cambia de animación. Sus archivos (esqueleto, atlas, imagen y el lector de
+// Spine) no van en este repositorio: se leen de una carpeta de tu computador.
+
+const ANCHO_C: f64 = 230.0;
+const ALTO_C: f64 = 280.0;
+/// Los únicos archivos que la página puede pedir de esa carpeta.
+const ARCHIVOS_C: [&str; 4] = ["spine-webgl.js", "personaje.skel", "personaje.atlas", "personaje.png"];
+
+fn carpeta_companera(app: &AppHandle) -> Option<PathBuf> {
+    if let Some(c) = app.state::<Estado>().ajustes.lock().unwrap().carpeta_companera.clone() {
+        return Some(PathBuf::from(c));
+    }
+    // Documentos puede estar dentro de OneDrive o no: se prueban los lugares habituales y se usa el primero que exista.
+    let sub = |d: PathBuf| d.join("Servidor").join("Life OS escritorio").join("companera");
+    let casa = app.path().home_dir().ok();
+    let candidatas: Vec<PathBuf> = [
+        app.path().app_config_dir().ok().map(|d| d.join("companera")),
+        app.path().document_dir().ok().map(sub),
+        casa.clone().map(|c| sub(c.join("OneDrive").join("Documentos"))),
+        casa.clone().map(|c| sub(c.join("OneDrive").join("Documents"))),
+        casa.map(|c| sub(c.join("Documents"))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    candidatas.iter().find(|c| c.is_dir()).cloned().or_else(|| candidatas.get(1).cloned())
+}
+
+fn crear_companera(app: &AppHandle, visible: bool) -> tauri::Result<()> {
+    let w = WebviewWindowBuilder::new(app, "companera", WebviewUrl::App("companera.html".into()))
+        .title("Compañera")
+        .inner_size(ANCHO_C, ALTO_C)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .visible(visible)
+        .build()?;
+    // Mientras la página no diga dónde está el personaje, los clics pasan de largo.
+    let _ = w.set_ignore_cursor_events(true);
+    ubicar_companera(&w);
+    let w2 = w.clone();
+    w.on_window_event(move |ev| {
+        if let WindowEvent::Moved(pos) = ev {
+            let app = w2.app_handle();
+            if app.state::<Estado>().arrastrando_companera.load(Ordering::SeqCst) {
+                app.state::<Estado>().ajustes.lock().unwrap().pos_companera = Some((pos.x, pos.y));
+                guardar_ajustes(app);
+            }
+        }
+    });
+    vigilar_mouse(app);
+    Ok(())
+}
+
+/// Donde la dejaste o, si no, abajo a la derecha de la pantalla principal (sobre la barra de tareas).
+fn ubicar_companera(w: &WebviewWindow) {
+    let app = w.app_handle();
+    app.state::<Estado>().arrastrando_companera.store(false, Ordering::SeqCst);
+    let guardada = app.state::<Estado>().ajustes.lock().unwrap().pos_companera;
+    let monitores = w.available_monitors().unwrap_or_default();
+    if let Some((x, y)) = guardada {
+        let en_pantalla = monitores.iter().any(|m| {
+            let (p, t) = (m.position(), m.size());
+            x + 40 >= p.x && x < p.x + t.width as i32 - 40 && y >= p.y - 20 && y < p.y + t.height as i32 - 60
+        });
+        if en_pantalla {
+            let _ = w.set_position(PhysicalPosition::new(x, y));
+            return;
+        }
+    }
+    if let Some(m) = w.primary_monitor().ok().flatten() {
+        let (p, t, e) = (m.position(), m.size(), m.scale_factor());
+        let x = p.x + t.width as i32 - ((ANCHO_C + 24.0) * e).round() as i32;
+        let y = p.y + t.height as i32 - ((ALTO_C + 48.0) * e).round() as i32;
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+/// Revisa el mouse 20 veces por segundo: sobre el personaje, la ventana recibe los clics; fuera, pasan al escritorio.
+fn vigilar_mouse(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut ignorando = true;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let Some(w) = app.get_webview_window("companera") else { break };
+            if !w.is_visible().unwrap_or(false) {
+                continue;
+            }
+            let (Ok(cursor), Ok(pos), Ok(escala)) = (w.cursor_position(), w.inner_position(), w.scale_factor()) else {
+                continue;
+            };
+            let (zx, zy, za, zh) = *app.state::<Estado>().zona.lock().unwrap();
+            let x = (cursor.x - pos.x as f64) / escala;
+            let y = (cursor.y - pos.y as f64) / escala;
+            let encima = za > 0.0 && x >= zx && x <= zx + za && y >= zy && y <= zy + zh;
+            if encima == ignorando {
+                ignorando = !encima;
+                let _ = w.set_ignore_cursor_events(ignorando);
+            }
+        }
+    });
+}
+
+fn poner_companera(app: &AppHandle, ver: bool) {
+    if let Some(w) = app.get_webview_window("companera") {
+        let _ = if ver { w.show() } else { w.hide() };
+    }
+}
+
+#[tauri::command]
+fn companera_archivo(app: AppHandle, nombre: String) -> Result<tauri::ipc::Response, String> {
+    if !ARCHIVOS_C.contains(&nombre.as_str()) {
+        return Err("archivo no permitido".into());
+    }
+    let carpeta = carpeta_companera(&app).ok_or("sin carpeta")?;
+    fs::read(carpeta.join(&nombre))
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| format!("{} ({e})", carpeta.join(&nombre).display()))
+}
+
+#[tauri::command]
+fn zona_companera(app: AppHandle, x: f64, y: f64, ancho: f64, alto: f64) {
+    *app.state::<Estado>().zona.lock().unwrap() = (x, y, ancho, alto);
+}
+
+#[tauri::command]
+fn arrastrar_companera(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("companera") {
+        app.state::<Estado>().arrastrando_companera.store(true, Ordering::SeqCst);
+        let _ = w.start_dragging();
+    }
+}
+
+/// El programa que tienes adelante: su ejecutable, el título de la ventana y si ocupa toda la pantalla.
+#[derive(Serialize)]
+struct Activa {
+    exe: String,
+    titulo: String,
+    completa: bool,
+}
+
+#[tauri::command]
+fn ventana_activa() -> Option<Activa> {
+    ventana_activa_so()
+}
+
+#[cfg(windows)]
+fn ventana_activa_so() -> Option<Activa> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, RECT},
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+        System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId},
+    };
+    // SAFETY: llamadas de solo lectura a Windows con búferes propios y tamaños correctos.
+    unsafe {
+        let h = GetForegroundWindow();
+        if h.is_null() {
+            return None;
+        }
+        let mut t = [0u16; 512];
+        let n = GetWindowTextW(h, t.as_mut_ptr(), t.len() as i32).max(0) as usize;
+        let titulo = String::from_utf16_lossy(&t[..n]);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        let mut exe = String::new();
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !p.is_null() {
+            let mut b = [0u16; 1024];
+            let mut largo = b.len() as u32;
+            if QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut largo) != 0 {
+                exe = String::from_utf16_lossy(&b[..largo as usize]);
+            }
+            CloseHandle(p);
+        }
+        let mut r: RECT = std::mem::zeroed();
+        GetWindowRect(h, &mut r);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let completa = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) != 0
+            && r.left <= mi.rcMonitor.left
+            && r.top <= mi.rcMonitor.top
+            && r.right >= mi.rcMonitor.right
+            && r.bottom >= mi.rcMonitor.bottom;
+        Some(Activa { exe, titulo, completa })
+    }
+}
+
+/// En Mac todavía no: la compañera se queda en su modo tranquilo.
+#[cfg(not(windows))]
+fn ventana_activa_so() -> Option<Activa> {
+    None
+}
+
 // ---------------------------------------------------------------- lo que la página le pide a la app
 
 #[tauri::command]
@@ -376,6 +596,21 @@ fn al_menu(app: &AppHandle, id: &str) {
             poner_isla(app, si && !al_frente);
             guardar_ajustes(app);
         }
+        "companera" => {
+            let si = {
+                let mut a = estado.ajustes.lock().unwrap();
+                a.companera = !a.companera;
+                a.companera
+            };
+            poner_companera(app, si);
+            guardar_ajustes(app);
+        }
+        "carpeta_companera" => {
+            if let Some(c) = carpeta_companera(app) {
+                let _ = fs::create_dir_all(&c);
+                let _ = app.opener().open_path(c.to_string_lossy(), None::<&str>);
+            }
+        }
         "silencio" => {
             let mut a = estado.ajustes.lock().unwrap();
             a.silencio = !a.silencio;
@@ -405,7 +640,7 @@ fn al_menu(app: &AppHandle, id: &str) {
             tauri::async_runtime::spawn(async move { actualizar(app, true).await });
         }
         "recargar" => {
-            for etiqueta in ["isla", "principal"] {
+            for etiqueta in ["isla", "principal", "companera"] {
                 if let Some(w) = app.get_webview_window(etiqueta) {
                     let _ = w.eval("location.reload()");
                 }
@@ -434,6 +669,7 @@ fn marcar_menu(app: &AppHandle) {
             let _ = c.set_checked(ATAJOS[i].0 == a.atajo);
         }
         let _ = m.inicio.set_checked(app.autolaunch().is_enabled().unwrap_or(false));
+        let _ = m.companera.set_checked(a.companera);
     }
 }
 
@@ -455,7 +691,9 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .checked(app.autolaunch().is_enabled().unwrap_or(false))
         .build(app)?;
     let centro = MenuItemBuilder::with_id("centro", "Volver a Mane al centro").build(app)?;
-    let recargar = MenuItemBuilder::with_id("recargar", "Recargar Mane y Life OS").build(app)?;
+    let companera = CheckMenuItemBuilder::with_id("companera", "Mostrar a la compañera").checked(a.companera).build(app)?;
+    let carpeta = MenuItemBuilder::with_id("carpeta_companera", "Abrir la carpeta de la compañera").build(app)?;
+    let recargar = MenuItemBuilder::with_id("recargar", "Recargar Mane, la compañera y Life OS").build(app)?;
     let actualizar = MenuItemBuilder::with_id("actualizar", format!("Buscar actualización (v{})", env!("CARGO_PKG_VERSION")))
         .build(app)?;
     let salir = MenuItemBuilder::with_id("salir", "Salir").build(app)?;
@@ -465,6 +703,9 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&centro)
         .item(&silencio)
         .separator()
+        .item(&companera)
+        .item(&carpeta)
+        .separator()
         .item(&sub)
         .item(&inicio)
         .separator()
@@ -472,7 +713,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&actualizar)
         .item(&salir)
         .build()?;
-    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio });
+    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio, companera });
 
     let mut bandeja = TrayIconBuilder::with_id("bandeja")
         .tooltip("Life OS")
@@ -510,15 +751,31 @@ pub fn run() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![abrir_principal, avisar, ajustar_isla, arrastrar_isla])
+        .invoke_handler(tauri::generate_handler![
+            abrir_principal,
+            avisar,
+            ajustar_isla,
+            arrastrar_isla,
+            companera_archivo,
+            zona_companera,
+            arrastrar_companera,
+            ventana_activa
+        ])
         .setup(|app| {
             let h = app.handle().clone();
             let ajustes = leer_ajustes(&h);
-            app.manage(Estado { ajustes: Mutex::new(ajustes.clone()), arrastrando: AtomicBool::new(false), menu: Mutex::new(None) });
+            app.manage(Estado {
+                ajustes: Mutex::new(ajustes.clone()),
+                arrastrando: AtomicBool::new(false),
+                menu: Mutex::new(None),
+                arrastrando_companera: AtomicBool::new(false),
+                zona: Mutex::new((0.0, 0.0, 0.0, 0.0)),
+            });
             // Al prender el computador parte escondida: solo Mane arriba y el ícono en la bandeja.
             let oculta = std::env::args().any(|a| a == "--oculta");
             crear_principal(&h, !oculta)?;
             crear_isla(&h, ajustes.isla && oculta)?;
+            crear_companera(&h, ajustes.companera)?;
             crear_bandeja(&h)?;
             poner_atajo(&h, &ajustes.atajo);
             revisar_actualizaciones(&h);

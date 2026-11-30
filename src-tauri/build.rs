@@ -3,7 +3,16 @@ fn main() {
     // los que estén declarados aquí y permitidos en capabilities/remoto.json.
     tauri_build::try_build(
         tauri_build::Attributes::new()
-            .app_manifest(tauri_build::AppManifest::new().commands(&["abrir_principal", "avisar", "ajustar_isla", "arrastrar_isla"])),
+            .app_manifest(tauri_build::AppManifest::new().commands(&[
+                "abrir_principal",
+                "avisar",
+                "ajustar_isla",
+                "arrastrar_isla",
+                "companera_archivo",
+                "zona_companera",
+                "arrastrar_companera",
+                "ventana_activa",
+            ])),
     )
     .expect("no se pudo preparar la app");
 }
