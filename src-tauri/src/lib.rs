@@ -438,6 +438,8 @@ struct Activa {
     completa: bool,
     /// Segundos sin tocar el teclado ni el mouse.
     inactivo: u64,
+    /// Rectángulo del monitor donde está esa ventana (izquierda, arriba, derecha, abajo; en píxeles de pantalla).
+    monitor: (i32, i32, i32, i32),
 }
 
 #[tauri::command]
@@ -480,14 +482,17 @@ fn ventana_activa_so() -> Option<Activa> {
         GetWindowRect(h, &mut r);
         let mut mi: MONITORINFO = std::mem::zeroed();
         mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        let completa = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) != 0
+        let hay_monitor = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) != 0;
+        let m = mi.rcMonitor;
+        let monitor = (m.left, m.top, m.right, m.bottom);
+        let completa = hay_monitor
             && r.left <= mi.rcMonitor.left
             && r.top <= mi.rcMonitor.top
             && r.right >= mi.rcMonitor.right
             && r.bottom >= mi.rcMonitor.bottom;
         let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
         let inactivo = if GetLastInputInfo(&mut li) != 0 { GetTickCount().wrapping_sub(li.dwTime) as u64 / 1000 } else { 0 };
-        Some(Activa { exe, titulo, completa, inactivo })
+        Some(Activa { exe, titulo, completa, inactivo, monitor })
     }
 }
 
@@ -509,8 +514,19 @@ fn vigilar_contexto(app: &AppHandle) {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let Some(v) = ventana_activa_so() else { continue };
         let exe = v.exe.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
-        // El escritorio (explorer) y la propia app no cuentan como pantalla completa.
-        let completa = v.completa && !v.titulo.is_empty() && exe != "explorer.exe" && exe != propio;
+        // El escritorio (explorer) y la propia app no cuentan como pantalla completa. Y solo esconde la isla si ese
+        // programa está en el mismo monitor que ella (el juego en la pantalla principal no tapa la isla de la secundaria).
+        let misma_pantalla = app.get_webview_window("isla").map_or(false, |w| {
+            match (w.outer_position(), w.outer_size()) {
+                (Ok(p), Ok(t)) => {
+                    let (cx, cy) = (p.x + t.width as i32 / 2, p.y + t.height as i32 / 2);
+                    let (l, a, d, b) = v.monitor;
+                    cx >= l && cx < d && cy >= a && cy < b
+                }
+                _ => true,
+            }
+        });
+        let completa = v.completa && misma_pantalla && !v.titulo.is_empty() && exe != "explorer.exe" && exe != propio;
         let estado = app.state::<Estado>();
         if estado.completa.swap(completa, Ordering::SeqCst) != completa {
             let al_frente = principal(&app).map(|w| w.is_focused().unwrap_or(false)).unwrap_or(false);
