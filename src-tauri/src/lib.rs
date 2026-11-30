@@ -1,7 +1,7 @@
 //! Life OS para el escritorio (Windows y Mac).
 //!
 //! Es solo un marco: el cerebro está en el servidor (vida.hifururu.com). La app agrega lo que una pestaña del
-//! navegador no puede: la isla de Mane siempre visible arriba al centro, avisos del sistema con sonido, un atajo de
+//! navegador no puede: la isla de Ameth siempre visible arriba al centro, avisos del sistema con sonido, un atajo de
 //! teclado, el ícono en la bandeja y abrirse sola al prender el computador.
 
 use std::{
@@ -44,7 +44,7 @@ struct Ajustes {
     atajo: String,
     isla: bool,
     silencio: bool,
-    /// Dónde dejaste a Mane (en píxeles de pantalla): centro horizontal y borde de arriba. Sin valor = arriba al centro.
+    /// Dónde dejaste a Ameth (en píxeles de pantalla): centro horizontal y borde de arriba. Sin valor = arriba al centro.
     pos: Option<(i32, i32)>,
     /// La compañera del escritorio (el personaje en Spine): si se muestra y dónde la dejaste (esquina de arriba a la izquierda).
     companera: bool,
@@ -69,13 +69,15 @@ impl Default for Ajustes {
 
 struct Estado {
     ajustes: Mutex<Ajustes>,
-    /// Solo se recuerda la posición mientras tú arrastras a Mane (no cuando la app la acomoda sola).
+    /// Solo se recuerda la posición mientras tú arrastras a Ameth (no cuando la app la acomoda sola).
     arrastrando: AtomicBool,
     menu: Mutex<Option<Marcas>>,
     /// Lo mismo para la compañera.
     arrastrando_companera: AtomicBool,
     /// La parte de la ventana de la compañera que es "ella" (en puntos de la página): fuera de ahí los clics pasan.
     zona: Mutex<(f64, f64, f64, f64)>,
+    /// Hay un programa en pantalla completa adelante (un juego, un video): la isla se esconde.
+    completa: AtomicBool,
 }
 
 /// Las casillas del menú de la bandeja, para mantenerlas al día.
@@ -84,7 +86,6 @@ struct Marcas {
     silencio: CheckMenuItem<Wry>,
     atajos: Vec<CheckMenuItem<Wry>>,
     inicio: CheckMenuItem<Wry>,
-    companera: CheckMenuItem<Wry>,
 }
 
 // ---------------------------------------------------------------- ajustes guardados
@@ -112,7 +113,7 @@ fn guardar_ajustes(app: &AppHandle) {
 
 // ---------------------------------------------------------------- ventanas
 
-/// La página reconoce la app por «LifeOSApp» (así esconde la burbuja de Mane, que aquí vive en la isla).
+/// La página reconoce la app por «LifeOSApp» (así esconde la burbuja de Ameth, que aquí vive en la isla).
 fn agente() -> String {
     let so = if cfg!(target_os = "windows") {
         "Windows NT 10.0; Win64; x64"
@@ -182,13 +183,13 @@ fn crear_principal(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let w2 = w.clone();
     let app3 = app.clone();
     w.on_window_event(move |ev| match ev {
-        // Cerrar la ventana solo la esconde: la app sigue en la bandeja (y Mane en la isla).
+        // Cerrar la ventana solo la esconde: la app sigue en la bandeja (y Ameth en la isla).
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = w2.hide();
             poner_isla(&app3, true);
         }
-        // Con Life OS al frente, Mane está adentro (la burbuja) y la isla se esconde; al irte a otro programa, vuelve.
+        // Con Life OS al frente, Ameth está adentro (la burbuja) y la isla se esconde; al irte a otro programa, vuelve.
         WindowEvent::Focused(al_frente) => poner_isla(&app3, !al_frente),
         _ => {}
     });
@@ -224,7 +225,7 @@ fn centrar_isla(w: &WebviewWindow, ancho: f64) {
     }
 }
 
-/// Al soltar a Mane (o moverla), se recuerda dónde quedó: el centro de la esfera y el borde de arriba.
+/// Al soltar a Ameth (o moverla), se recuerda dónde quedó: el centro de la esfera y el borde de arriba.
 fn recordar_isla(w: &WebviewWindow, pos: PhysicalPosition<i32>) {
     if !w.app_handle().state::<Estado>().arrastrando.load(Ordering::SeqCst) {
         return;
@@ -247,8 +248,9 @@ fn recordar_isla(w: &WebviewWindow, pos: PhysicalPosition<i32>) {
 /// Muestra u oculta la isla (si está activada en la bandeja). Escondida no habla, para no repetir lo que dice la burbuja.
 fn poner_isla(app: &AppHandle, ver: bool) {
     let activada = app.state::<Estado>().ajustes.lock().unwrap().isla;
+    let completa = app.state::<Estado>().completa.load(Ordering::SeqCst);
     if let Some(w) = app.get_webview_window("isla") {
-        let ver = ver && activada;
+        let ver = ver && activada && !completa;
         let _ = w.eval(&format!("window.ManeOculta = {};", !ver));
         let _ = if ver { w.show() } else { w.hide() };
     }
@@ -256,7 +258,7 @@ fn poner_isla(app: &AppHandle, ver: bool) {
 
 fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let w = WebviewWindowBuilder::new(app, "isla", WebviewUrl::External(url("/mane/isla?modo=esfera")))
-        .title("Mane")
+        .title("Ameth")
         .inner_size(110.0, 110.0)
         .transparent(true)
         .decorations(false)
@@ -278,17 +280,22 @@ fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- la compañera del escritorio
+// ---------------------------------------------------------------- la compañera del escritorio (guardada para la Fase 3)
+//
+// No se abre desde la v0.4.0: Ameth vive en la isla. El código queda para las escenas de la Fase 3.
 //
 // Un personaje animado en Spine que vive en una ventanita transparente, siempre encima. La página (src/companera.html)
 // mira qué programa tienes adelante y cambia de animación. Sus archivos (esqueleto, atlas, imagen y el lector de
 // Spine) no van en este repositorio: se leen de una carpeta de tu computador.
 
+#[allow(dead_code)]
 const ANCHO_C: f64 = 230.0;
+#[allow(dead_code)]
 const ALTO_C: f64 = 280.0;
 /// Los únicos archivos que la página puede pedir de esa carpeta.
 const ARCHIVOS_C: [&str; 4] = ["spine-webgl.js", "personaje.skel", "personaje.atlas", "personaje.png"];
 
+#[allow(dead_code)]
 fn carpeta_companera(app: &AppHandle) -> Option<PathBuf> {
     if let Some(c) = app.state::<Estado>().ajustes.lock().unwrap().carpeta_companera.clone() {
         return Some(PathBuf::from(c));
@@ -309,6 +316,7 @@ fn carpeta_companera(app: &AppHandle) -> Option<PathBuf> {
     candidatas.iter().find(|c| c.is_dir()).cloned().or_else(|| candidatas.get(1).cloned())
 }
 
+#[allow(dead_code)]
 fn crear_companera(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let w = WebviewWindowBuilder::new(app, "companera", WebviewUrl::App("companera.html".into()))
         .title("Compañera")
@@ -340,6 +348,7 @@ fn crear_companera(app: &AppHandle, visible: bool) -> tauri::Result<()> {
 }
 
 /// Donde la dejaste o, si no, abajo a la derecha de la pantalla principal (sobre la barra de tareas).
+#[allow(dead_code)]
 fn ubicar_companera(w: &WebviewWindow) {
     let app = w.app_handle();
     app.state::<Estado>().arrastrando_companera.store(false, Ordering::SeqCst);
@@ -364,6 +373,7 @@ fn ubicar_companera(w: &WebviewWindow) {
 }
 
 /// Revisa el mouse 20 veces por segundo: sobre el personaje, la ventana recibe los clics; fuera, pasan al escritorio.
+#[allow(dead_code)]
 fn vigilar_mouse(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -389,6 +399,7 @@ fn vigilar_mouse(app: &AppHandle) {
     });
 }
 
+#[allow(dead_code)]
 fn poner_companera(app: &AppHandle, ver: bool) {
     if let Some(w) = app.get_webview_window("companera") {
         let _ = if ver { w.show() } else { w.hide() };
@@ -425,6 +436,8 @@ struct Activa {
     exe: String,
     titulo: String,
     completa: bool,
+    /// Segundos sin tocar el teclado ni el mouse.
+    inactivo: u64,
 }
 
 #[tauri::command]
@@ -438,6 +451,8 @@ fn ventana_activa_so() -> Option<Activa> {
         Foundation::{CloseHandle, RECT},
         Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
         System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
+        System::SystemInformation::GetTickCount,
+        UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
         UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId},
     };
     // SAFETY: llamadas de solo lectura a Windows con búferes propios y tamaños correctos.
@@ -470,14 +485,41 @@ fn ventana_activa_so() -> Option<Activa> {
             && r.top <= mi.rcMonitor.top
             && r.right >= mi.rcMonitor.right
             && r.bottom >= mi.rcMonitor.bottom;
-        Some(Activa { exe, titulo, completa })
+        let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        let inactivo = if GetLastInputInfo(&mut li) != 0 { GetTickCount().wrapping_sub(li.dwTime) as u64 / 1000 } else { 0 };
+        Some(Activa { exe, titulo, completa, inactivo })
     }
 }
 
-/// En Mac todavía no: la compañera se queda en su modo tranquilo.
+/// En Mac todavía no: Ameth se guía solo por la hora.
 #[cfg(not(windows))]
 fn ventana_activa_so() -> Option<Activa> {
     None
+}
+
+/// Cada 1,5 s: le cuenta a la isla qué estás haciendo (programa al frente y tiempo sin uso) para que Ameth cambie
+/// de modo, y la esconde mientras un programa ocupa toda la pantalla (un juego o un video).
+fn vigilar_contexto(app: &AppHandle) {
+    let app = app.clone();
+    let propio = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
+        .unwrap_or_default();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let Some(v) = ventana_activa_so() else { continue };
+        let exe = v.exe.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+        // El escritorio (explorer) y la propia app no cuentan como pantalla completa.
+        let completa = v.completa && !v.titulo.is_empty() && exe != "explorer.exe" && exe != propio;
+        let estado = app.state::<Estado>();
+        if estado.completa.swap(completa, Ordering::SeqCst) != completa {
+            let al_frente = principal(&app).map(|w| w.is_focused().unwrap_or(false)).unwrap_or(false);
+            poner_isla(&app, !al_frente);
+        }
+        if let (Some(w), Ok(json)) = (app.get_webview_window("isla"), serde_json::to_string(&v)) {
+            let _ = w.eval(&format!("window.AmethContexto&&window.AmethContexto({json})"));
+        }
+    });
 }
 
 // ---------------------------------------------------------------- lo que la página le pide a la app
@@ -596,21 +638,6 @@ fn al_menu(app: &AppHandle, id: &str) {
             poner_isla(app, si && !al_frente);
             guardar_ajustes(app);
         }
-        "companera" => {
-            let si = {
-                let mut a = estado.ajustes.lock().unwrap();
-                a.companera = !a.companera;
-                a.companera
-            };
-            poner_companera(app, si);
-            guardar_ajustes(app);
-        }
-        "carpeta_companera" => {
-            if let Some(c) = carpeta_companera(app) {
-                let _ = fs::create_dir_all(&c);
-                let _ = app.opener().open_path(c.to_string_lossy(), None::<&str>);
-            }
-        }
         "silencio" => {
             let mut a = estado.ajustes.lock().unwrap();
             a.silencio = !a.silencio;
@@ -640,7 +667,7 @@ fn al_menu(app: &AppHandle, id: &str) {
             tauri::async_runtime::spawn(async move { actualizar(app, true).await });
         }
         "recargar" => {
-            for etiqueta in ["isla", "principal", "companera"] {
+            for etiqueta in ["isla", "principal"] {
                 if let Some(w) = app.get_webview_window(etiqueta) {
                     let _ = w.eval("location.reload()");
                 }
@@ -669,14 +696,13 @@ fn marcar_menu(app: &AppHandle) {
             let _ = c.set_checked(ATAJOS[i].0 == a.atajo);
         }
         let _ = m.inicio.set_checked(app.autolaunch().is_enabled().unwrap_or(false));
-        let _ = m.companera.set_checked(a.companera);
     }
 }
 
 fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
     let a = app.state::<Estado>().ajustes.lock().unwrap().clone();
     let abrir = MenuItemBuilder::with_id("abrir", "Abrir Life OS").build(app)?;
-    let isla = CheckMenuItemBuilder::with_id("isla", "Mostrar a Mane arriba").checked(a.isla).build(app)?;
+    let isla = CheckMenuItemBuilder::with_id("isla", "Mostrar a Ameth arriba").checked(a.isla).build(app)?;
     let silencio = CheckMenuItemBuilder::with_id("silencio", "Silenciar avisos").checked(a.silencio).build(app)?;
     let mut atajos = Vec::new();
     for (i, (tecla, nombre)) in ATAJOS.iter().enumerate() {
@@ -690,10 +716,9 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
     let inicio = CheckMenuItemBuilder::with_id("inicio", "Abrir al prender el computador")
         .checked(app.autolaunch().is_enabled().unwrap_or(false))
         .build(app)?;
-    let centro = MenuItemBuilder::with_id("centro", "Volver a Mane al centro").build(app)?;
-    let companera = CheckMenuItemBuilder::with_id("companera", "Mostrar a la compañera").checked(a.companera).build(app)?;
-    let carpeta = MenuItemBuilder::with_id("carpeta_companera", "Abrir la carpeta de la compañera").build(app)?;
-    let recargar = MenuItemBuilder::with_id("recargar", "Recargar Mane, la compañera y Life OS").build(app)?;
+    let centro = MenuItemBuilder::with_id("centro", "Volver a Ameth al centro").build(app)?;
+
+    let recargar = MenuItemBuilder::with_id("recargar", "Recargar a Ameth y Life OS").build(app)?;
     let actualizar = MenuItemBuilder::with_id("actualizar", format!("Buscar actualización (v{})", env!("CARGO_PKG_VERSION")))
         .build(app)?;
     let salir = MenuItemBuilder::with_id("salir", "Salir").build(app)?;
@@ -703,9 +728,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&centro)
         .item(&silencio)
         .separator()
-        .item(&companera)
-        .item(&carpeta)
-        .separator()
+
         .item(&sub)
         .item(&inicio)
         .separator()
@@ -713,7 +736,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&actualizar)
         .item(&salir)
         .build()?;
-    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio, companera });
+    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio });
 
     let mut bandeja = TrayIconBuilder::with_id("bandeja")
         .tooltip("Life OS")
@@ -770,12 +793,14 @@ pub fn run() {
                 menu: Mutex::new(None),
                 arrastrando_companera: AtomicBool::new(false),
                 zona: Mutex::new((0.0, 0.0, 0.0, 0.0)),
+                completa: AtomicBool::new(false),
             });
-            // Al prender el computador parte escondida: solo Mane arriba y el ícono en la bandeja.
+            // Al prender el computador parte escondida: solo Ameth arriba y el ícono en la bandeja.
             let oculta = std::env::args().any(|a| a == "--oculta");
             crear_principal(&h, !oculta)?;
             crear_isla(&h, ajustes.isla && oculta)?;
-            crear_companera(&h, ajustes.companera)?;
+            // La compañera chibi de la v0.3.0 se quitó: Ameth vive en la isla (plan del 30 nov 2026).
+            vigilar_contexto(&h);
             crear_bandeja(&h)?;
             poner_atajo(&h, &ajustes.atajo);
             revisar_actualizaciones(&h);

@@ -2,28 +2,21 @@
 
 Marco de escritorio (Tauri 2) para Life OS (vida.hifururu.com). El cerebro está en el servidor; aquí solo vive:
 
-- **La isla de Mane**: una pastilla arriba al centro de la pantalla, siempre visible. Al tocarla se abre Life OS.
+- **La isla de Ameth**: una pastilla arriba al centro de la pantalla, siempre visible. Al tocarla se abre Life OS.
 - **Life OS completo** en su propia ventana. Cerrarla solo la esconde: la app sigue en la bandeja.
-- **Avisos del sistema con sonido** cuando Mane tiene algo que decir (en concentración, solo los importantes).
+- **Avisos del sistema con sonido** cuando Ameth tiene algo que decir (en concentración, solo los importantes).
 - **Atajo de teclado** para abrir y esconder Life OS (se elige desde el ícono de la bandeja).
-- **Ícono en la bandeja** (Windows) o barra de menú (Mac): mostrar/ocultar a Mane, silenciar avisos, atajo,
+- **Ícono en la bandeja** (Windows) o barra de menú (Mac): mostrar/ocultar a Ameth, silenciar avisos, atajo,
   abrir al prender el computador, salir.
 
-## La compañera (prueba, v0.3.0)
+## Ameth según lo que haces (v0.4.0)
 
-Un personaje animado en Spine en una ventanita transparente, abajo a la derecha y siempre encima. Cambia de
-animación según el programa que tienes adelante (solo en Windows por ahora):
+Cada 1,5 s la app le cuenta a la isla qué programa tienes adelante, si ocupa toda la pantalla y cuánto llevas sin
+tocar el teclado ni el mouse (solo Windows por ahora). La isla (página del servidor, `static/mane/isla-videos.js`)
+elige el modo de Ameth: jugando, durmiendo, trabajo, dibujo, viendo algo, navegando o normal, y va turnando sus
+videos. Con un programa en pantalla completa la isla se esconde.
 
-- **Juego** (ZZZ, Honkai Star Rail): pose de batalla y de vez en cuando una habilidad. En pantalla completa se esconde.
-- **Trabajo** (Claude, VS Code): concentrada.
-- **Reposo** (lo demás): tranquila, con un gesto cada tanto.
-
-Clic = una reacción; arrastrar = moverla (recuerda dónde quedó); doble clic = abrir Life OS. Fuera del personaje
-los clics pasan al escritorio. Se muestra u oculta desde la bandeja.
-
-Sus archivos **no van en este repositorio**: se leen de `Documentos/Servidor/Life OS escritorio/companera/`
-(`spine-webgl.js`, `personaje.skel`, `personaje.atlas`, `personaje.png`). La bandeja tiene «Abrir la carpeta de la
-compañera». Los modos, las animaciones y los programas de cada modo están al principio de `src/companera.html`.
+La compañera chibi de la v0.3.0 ya no se abre; su código queda para las escenas de la Fase 3.
 
 ## Instalar
 
@@ -38,4 +31,4 @@ Los instaladores se arman solos en GitHub (pestaña **Actions**) y quedan en **R
 - `src-tauri/src/lib.rs`: ventanas, bandeja, atajo y avisos.
 - `src-tauri/capabilities/remoto.json`: deja que vida.hifururu.com le pida cosas a la app.
 - `src/companera.html` y `src-tauri/capabilities/local.json`: la compañera.
-- La página reconoce la app por «LifeOSApp» en el navegador interno (esconde la burbuja de Mane y usa la isla).
+- La página reconoce la app por «LifeOSApp» en el navegador interno (esconde la burbuja de Ameth y usa la isla).
