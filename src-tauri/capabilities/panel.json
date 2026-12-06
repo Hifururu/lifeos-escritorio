@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "panel",
+  "description": "La cabecera del panel de Ameth (página propia de la app) puede cerrarlo y cambiar su ancho.",
+  "webviews": [
+    "ameth-cab"
+  ],
+  "permissions": [
+    "core:default",
+    "allow-panel-ameth"
+  ]
+}

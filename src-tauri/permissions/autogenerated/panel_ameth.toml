@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-panel-ameth"
+description = "Enables the panel_ameth command without any pre-configured scope."
+commands.allow = ["panel_ameth"]
+
+[[permission]]
+identifier = "deny-panel-ameth"
+description = "Denies the panel_ameth command without any pre-configured scope."
+commands.deny = ["panel_ameth"]

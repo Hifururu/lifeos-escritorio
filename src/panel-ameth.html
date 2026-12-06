@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Ameth</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0e0622; }
+  body {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; box-sizing: border-box;
+    padding: 0 6px 0 14px; border-left: 1px solid rgba(0, 229, 255, .35); border-bottom: 1px solid rgba(0, 229, 255, .35);
+    font: 700 14px/1 'M PLUS Rounded 1c', 'Segoe UI', system-ui, sans-serif; color: #f2fbff; user-select: none;
+  }
+  .titulo { display: flex; align-items: center; gap: 8px; }
+  .titulo svg { color: #ff4f9a; }
+  .botones { display: flex; gap: 2px; }
+  button {
+    display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px;
+    background: transparent; color: #a9d2ff; cursor: pointer; transition: background .15s ease, color .15s ease, transform .1s ease;
+  }
+  button:hover { background: rgba(0, 229, 255, .12); color: #fff; }
+  button:active { transform: scale(.94); }
+  button:focus-visible { outline: 2px solid #00e5ff; outline-offset: 1px; }
+  button:disabled { opacity: .35; cursor: default; }
+</style>
+</head>
+<body>
+  <span class="titulo">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>
+    Ameth
+  </span>
+  <span class="botones">
+    <button type="button" data-q="angosto" title="Más angosto" aria-label="Más angosto"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+    <button type="button" data-q="ancho" title="Más ancho" aria-label="Más ancho"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+    <button type="button" data-q="cerrar" title="Cerrar (la conversación queda)" aria-label="Cerrar a Ameth"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </span>
+<script>
+  // Cabecera del panel de Ameth dentro de la ventana de Life OS: cerrarlo o cambiar su ancho (de a 80 puntos).
+  var core = window.__TAURI__.core, estado = { ancho: 440, min: 320, max: 900 };
+  function poner(e) {
+    if (!e) return;
+    estado = e;
+    document.querySelector('[data-q=angosto]').disabled = e.ancho <= e.min;
+    document.querySelector('[data-q=ancho]').disabled = e.ancho >= e.max;
+  }
+  document.addEventListener('click', function (ev) {
+    var b = ev.target.closest('button'); if (!b) return;
+    var q = b.getAttribute('data-q');
+    var args = q === 'cerrar' ? { accion: 'cerrar' }
+      : { accion: 'ancho', ancho: Math.max(estado.min, Math.min(estado.max, estado.ancho + (q === 'ancho' ? 80 : -80))) };
+    core.invoke('panel_ameth', args).then(poner);
+  });
+  core.invoke('panel_ameth', { accion: 'estado' }).then(poner);
+</script>
+</body>
+</html>

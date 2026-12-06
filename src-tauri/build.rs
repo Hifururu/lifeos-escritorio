@@ -6,6 +6,7 @@ fn main() {
             .app_manifest(tauri_build::AppManifest::new().commands(&[
                 "abrir_principal",
                 "abrir_ameth",
+                "panel_ameth",
                 "avisar",
                 "ajustar_isla",
                 "arrastrar_isla",

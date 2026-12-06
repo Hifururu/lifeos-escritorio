@@ -55,6 +55,8 @@ struct Ajustes {
     /// esquina de arriba a la izquierda y tamaño, en píxeles.
     ameth_url: Option<String>,
     ventana_ameth: Option<(i32, i32, u32, u32)>,
+    /// Ancho del panel de Ameth dentro de la ventana de Life OS (en puntos).
+    ancho_panel_ameth: u32,
     /// Ponerle a Claude los colores y letras de Life OS en esa ventana.
     piel_ameth: bool,
 }
@@ -71,6 +73,7 @@ impl Default for Ajustes {
             carpeta_companera: None,
             ameth_url: None,
             ventana_ameth: None,
+            ancho_panel_ameth: 440,
             piel_ameth: true,
         }
     }
@@ -147,14 +150,20 @@ fn es_de_life_os(u: &Url) -> bool {
     u.host_str().map(String::from) == propio || u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost")
 }
 
-fn principal(app: &AppHandle) -> Option<WebviewWindow> {
-    app.get_webview_window("principal")
+/// La página de Life OS de la ventana principal. Desde la v0.6 la ventana es una ventana normal con hasta tres
+/// páginas adentro (Life OS, la cabecera del panel de Ameth y Claude), así que página y ventana se piden por separado.
+fn principal(app: &AppHandle) -> Option<tauri::Webview> {
+    app.get_webview("principal")
+}
+
+fn ventana_principal(app: &AppHandle) -> Option<tauri::Window> {
+    app.get_window("principal")
 }
 
 fn mostrar_principal(app: &AppHandle, ruta: Option<String>) {
-    let Some(w) = principal(app) else { return };
+    let (Some(p), Some(w)) = (principal(app), ventana_principal(app)) else { return };
     if let Some(r) = ruta.filter(|r| r.starts_with('/') && !r.starts_with("//")) {
-        let _ = w.navigate(url(&r));
+        let _ = p.navigate(url(&r));
     }
     let _ = w.unminimize();
     let _ = w.show();
@@ -162,7 +171,7 @@ fn mostrar_principal(app: &AppHandle, ruta: Option<String>) {
 }
 
 fn alternar_principal(app: &AppHandle) {
-    if let Some(w) = principal(app) {
+    if let Some(w) = ventana_principal(app) {
         let al_frente = w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false);
         if al_frente {
             let _ = w.hide();
@@ -174,12 +183,14 @@ fn alternar_principal(app: &AppHandle) {
 
 fn crear_principal(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let app2 = app.clone();
-    let w = WebviewWindowBuilder::new(app, "principal", WebviewUrl::External(url("/")))
+    let w = tauri::window::WindowBuilder::new(app, "principal")
         .title("Life OS")
         .inner_size(1280.0, 860.0)
         .min_inner_size(420.0, 520.0)
-        .user_agent(&agente())
         .visible(visible)
+        .build()?;
+    let pagina = tauri::webview::WebviewBuilder::new("principal", WebviewUrl::External(url("/")))
+        .user_agent(&agente())
         // Los enlaces a otras páginas (Hardcover, AniList, el banco…) se abren en tu navegador de siempre.
         .on_navigation(move |u| {
             if es_de_life_os(u) || u.scheme() == "about" || u.scheme() == "data" || u.scheme() == "blob" {
@@ -188,8 +199,9 @@ fn crear_principal(app: &AppHandle, visible: bool) -> tauri::Result<()> {
                 let _ = app2.opener().open_url(u.as_str(), None::<&str>);
                 false
             }
-        })
-        .build()?;
+        });
+    w.add_child(pagina, tauri::LogicalPosition::new(0.0, 0.0), LogicalSize::new(1280.0, 860.0))?;
+    ubicar_panel(app);
     let w2 = w.clone();
     let app3 = app.clone();
     w.on_window_event(move |ev| match ev {
@@ -201,6 +213,8 @@ fn crear_principal(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         }
         // Con Life OS al frente, Ameth está adentro (la burbuja) y la isla se esconde; al irte a otro programa, vuelve.
         WindowEvent::Focused(al_frente) => poner_isla(&app3, !al_frente),
+        // Life OS llena la ventana (menos el panel de Ameth, si está abierto).
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => ubicar_panel(&app3),
         _ => {}
     });
     Ok(())
@@ -304,7 +318,8 @@ fn es_de_claude(u: &Url) -> bool {
 /// Lo que puede cargarse dentro de la ventana de Ameth (Claude y sus inicios de sesión). Lo demás va al navegador.
 fn queda_en_ameth(u: &Url) -> bool {
     let host = u.host_str().unwrap_or("");
-    let propios = ["claude.ai", "claude.com", "anthropic.com", "accounts.google.com", "appleid.apple.com"];
+    // challenges.cloudflare.com: la revisión «no eres un robot» de Claude; si se mandara afuera, abriría el navegador.
+    let propios = ["claude.ai", "claude.com", "anthropic.com", "challenges.cloudflare.com", "accounts.google.com", "appleid.apple.com"];
     matches!(u.scheme(), "about" | "data" | "blob")
         || (u.scheme() == "https" && propios.iter().any(|h| host == *h || host.ends_with(&format!(".{h}"))))
 }
@@ -422,6 +437,145 @@ fn crear_ameth(app: &AppHandle, u: Url) -> tauri::Result<()> {
         }
     });
     Ok(())
+}
+
+// ---------------------------------------------------------------- Ameth como panel dentro de la ventana de Life OS
+//
+// La ventana principal tiene hasta tres páginas: Life OS a la izquierda y, a la derecha, la cabecera del panel
+// (src/panel-ameth.html, título y botones) con Claude debajo. Life OS se achica de verdad, así que se acomoda como en
+// una ventana más angosta. Cerrar el panel solo lo esconde: la conversación queda.
+
+const ALTO_CABECERA_PANEL: f64 = 40.0;
+const ANCHO_PANEL_MIN: u32 = 320;
+const ANCHO_PANEL_MAX: u32 = 900;
+static PANEL_ABIERTO: AtomicBool = AtomicBool::new(false);
+
+fn tamano_principal(app: &AppHandle) -> Option<(f64, f64)> {
+    let w = ventana_principal(app)?;
+    let t = w.inner_size().ok()?.to_logical::<f64>(w.scale_factor().unwrap_or(1.0));
+    Some((t.width, t.height))
+}
+
+/// Ancho real del panel: el guardado, sin dejar a Life OS con menos de 420 puntos.
+fn ancho_panel(app: &AppHandle) -> f64 {
+    let guardado = app.state::<Estado>().ajustes.lock().unwrap().ancho_panel_ameth as f64;
+    let ventana = tamano_principal(app).map(|t| t.0).unwrap_or(1280.0);
+    guardado.min(ventana - 420.0).max(ANCHO_PANEL_MIN as f64)
+}
+
+/// Acomoda las páginas de la ventana principal según su tamaño y si el panel está abierto.
+fn ubicar_panel(app: &AppHandle) {
+    let Some((ancho_v, alto_v)) = tamano_principal(app) else { return };
+    let abierto = PANEL_ABIERTO.load(Ordering::SeqCst);
+    let ancho = if abierto { ancho_panel(app) } else { 0.0 };
+    if let Some(p) = principal(app) {
+        let _ = p.set_position(tauri::LogicalPosition::new(0.0, 0.0));
+        let _ = p.set_size(LogicalSize::new((ancho_v - ancho).max(200.0), alto_v));
+    }
+    if !abierto {
+        return;
+    }
+    if let Some(c) = app.get_webview("ameth-cab") {
+        let _ = c.set_position(tauri::LogicalPosition::new(ancho_v - ancho, 0.0));
+        let _ = c.set_size(LogicalSize::new(ancho, ALTO_CABECERA_PANEL));
+    }
+    if let Some(c) = app.get_webview("ameth-panel") {
+        let _ = c.set_position(tauri::LogicalPosition::new(ancho_v - ancho, ALTO_CABECERA_PANEL));
+        let _ = c.set_size(LogicalSize::new(ancho, (alto_v - ALTO_CABECERA_PANEL).max(120.0)));
+    }
+}
+
+fn estado_panel(app: &AppHandle) -> serde_json::Value {
+    serde_json::json!({ "abierto": PANEL_ABIERTO.load(Ordering::SeqCst), "ancho": ancho_panel(app).round() as u32,
+                        "min": ANCHO_PANEL_MIN, "max": ANCHO_PANEL_MAX })
+}
+
+fn cerrar_panel(app: &AppHandle) {
+    PANEL_ABIERTO.store(false, Ordering::SeqCst);
+    for etiqueta in ["ameth-cab", "ameth-panel"] {
+        if let Some(p) = app.get_webview(etiqueta) {
+            let _ = p.hide();
+        }
+    }
+    ubicar_panel(app);
+    if let Some(p) = principal(app) {
+        let _ = p.set_focus();
+    }
+}
+
+fn mostrar_panel(app: &AppHandle, direccion: Option<String>) {
+    let estado = app.state::<Estado>();
+    let pedida = direccion.and_then(|d| Url::parse(&d).ok()).filter(es_de_claude);
+    if let Some(u) = &pedida {
+        estado.ajustes.lock().unwrap().ameth_url = Some(u.to_string());
+        guardar_ajustes(app);
+    }
+    let Some(w) = ventana_principal(app) else { return };
+    if app.get_webview("ameth-panel").is_some() {
+        PANEL_ABIERTO.store(true, Ordering::SeqCst);
+        ubicar_panel(app);
+        for etiqueta in ["ameth-cab", "ameth-panel"] {
+            if let Some(p) = app.get_webview(etiqueta) {
+                let _ = p.show();
+            }
+        }
+        if let Some(p) = app.get_webview("ameth-panel") {
+            let _ = p.set_focus();
+        }
+        return;
+    }
+    let guardada = estado.ajustes.lock().unwrap().ameth_url.clone();
+    let Some(u) = pedida.or_else(|| guardada.and_then(|d| Url::parse(&d).ok())) else {
+        mostrar_principal(app, Some("/conector".into()));
+        return;
+    };
+    let piel = estado.ajustes.lock().unwrap().piel_ameth;
+    let agente_claude = agente().split(" LifeOSApp/").next().unwrap_or_default().to_string();
+    let app2 = app.clone();
+    let claude = tauri::webview::WebviewBuilder::new("ameth-panel", WebviewUrl::External(u))
+        .user_agent(&agente_claude)
+        .background_color(tauri::window::Color(11, 13, 23, 255))
+        .initialization_script(&format!("window.__lifeosPiel = {piel};\n{PIEL_AMETH}"))
+        .on_navigation(move |u| {
+            if queda_en_ameth(u) {
+                true
+            } else {
+                if matches!(u.scheme(), "http" | "https") {
+                    let _ = app2.opener().open_url(u.as_str(), None::<&str>);
+                }
+                false
+            }
+        });
+    let cab = tauri::webview::WebviewBuilder::new("ameth-cab", WebviewUrl::App("panel-ameth.html".into()))
+        .background_color(tauri::window::Color(14, 6, 34, 255));
+    PANEL_ABIERTO.store(true, Ordering::SeqCst);
+    let Some((ancho_v, alto_v)) = tamano_principal(app) else { return };
+    let ancho = ancho_panel(app);
+    let creado = w
+        .add_child(cab, tauri::LogicalPosition::new(ancho_v - ancho, 0.0), LogicalSize::new(ancho, ALTO_CABECERA_PANEL))
+        .and_then(|_| {
+            w.add_child(
+                claude,
+                tauri::LogicalPosition::new(ancho_v - ancho, ALTO_CABECERA_PANEL),
+                LogicalSize::new(ancho, (alto_v - ALTO_CABECERA_PANEL).max(120.0)),
+            )
+        });
+    match creado {
+        Ok(p) => {
+            ubicar_panel(app);
+            let _ = p.set_focus();
+        }
+        Err(e) => {
+            // Si no se puede, queda la ventana flotante de siempre.
+            PANEL_ABIERTO.store(false, Ordering::SeqCst);
+            if let Some(c) = app.get_webview("ameth-cab") {
+                let _ = c.close();
+            }
+            ubicar_panel(app);
+            aviso(app, &format!("No se pudo abrir el panel de Ameth ({e}); se abre en su ventana."));
+            mostrar_ameth(app, None);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- la compañera del escritorio (guardada para la Fase 3)
@@ -673,7 +827,7 @@ fn vigilar_contexto(app: &AppHandle) {
         let completa = v.completa && misma_pantalla && !v.titulo.is_empty() && exe != "explorer.exe" && exe != propio;
         let estado = app.state::<Estado>();
         if estado.completa.swap(completa, Ordering::SeqCst) != completa {
-            let al_frente = principal(&app).map(|w| w.is_focused().unwrap_or(false)).unwrap_or(false);
+            let al_frente = ventana_principal(&app).map(|w| w.is_focused().unwrap_or(false)).unwrap_or(false);
             poner_isla(&app, !al_frente);
         }
         if let (Some(w), Ok(json)) = (app.get_webview_window("isla"), serde_json::to_string(&v)) {
@@ -689,12 +843,34 @@ fn abrir_principal(app: AppHandle, ruta: Option<String>) {
     mostrar_principal(&app, ruta);
 }
 
-/// «Hablar con Ameth»: abre (o trae al frente) la ventana con el proyecto Ameth de Claude.
+/// «Hablar con Ameth»: desde la ventana de Life OS (`donde = "panel"`) abre el panel a la derecha de esa misma ventana;
+/// desde la isla o la bandeja, la ventana flotante aparte.
 /// Tiene que ser `async`: en Windows, crear una ventana desde un comando normal (que corre en el hilo principal)
 /// deja la app pegada.
 #[tauri::command]
-async fn abrir_ameth(app: AppHandle, url: Option<String>) {
-    mostrar_ameth(&app, url);
+async fn abrir_ameth(app: AppHandle, url: Option<String>, donde: Option<String>) {
+    if donde.as_deref() == Some("panel") {
+        mostrar_panel(&app, url);
+    } else {
+        mostrar_ameth(&app, url);
+    }
+}
+
+/// Lo que piden los botones de la cabecera del panel (que dibuja Life OS): estado, cerrar o cambiar el ancho.
+#[tauri::command]
+async fn panel_ameth(app: AppHandle, accion: String, ancho: Option<u32>) -> serde_json::Value {
+    match accion.as_str() {
+        "cerrar" => cerrar_panel(&app),
+        "ancho" => {
+            if let Some(a) = ancho {
+                app.state::<Estado>().ajustes.lock().unwrap().ancho_panel_ameth = a.clamp(ANCHO_PANEL_MIN, ANCHO_PANEL_MAX);
+                guardar_ajustes(&app);
+                ubicar_panel(&app);
+            }
+        }
+        _ => {}
+    }
+    estado_panel(&app)
 }
 
 /// Aviso del sistema (con sonido). En concentración el servidor ya solo manda los importantes.
@@ -807,7 +983,7 @@ fn al_menu(app: &AppHandle, id: &str) {
                 a.isla = !a.isla;
                 a.isla
             };
-            let al_frente = principal(app).map(|w| w.is_focused().unwrap_or(false)).unwrap_or(false);
+            let al_frente = ventana_principal(app).map(|w| w.is_focused().unwrap_or(false)).unwrap_or(false);
             poner_isla(app, si && !al_frente);
             guardar_ajustes(app);
         }
@@ -851,8 +1027,8 @@ fn al_menu(app: &AppHandle, id: &str) {
             tauri::async_runtime::spawn(async move { actualizar(app, true).await });
         }
         "recargar" => {
-            for etiqueta in ["isla", "principal", "ameth"] {
-                if let Some(w) = app.get_webview_window(etiqueta) {
+            for etiqueta in ["isla", "principal", "ameth", "ameth-panel", "ameth-cab"] {
+                if let Some(w) = app.get_webview(etiqueta) {
                     let _ = w.eval("location.reload()");
                 }
             }
@@ -966,6 +1142,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             abrir_principal,
             abrir_ameth,
+            panel_ameth,
             avisar,
             ajustar_isla,
             arrastrar_isla,

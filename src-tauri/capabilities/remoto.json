@@ -16,6 +16,7 @@
     "core:default",
     "allow-abrir-principal",
     "allow-abrir-ameth",
+    "allow-panel-ameth",
     "allow-avisar",
     "allow-ajustar-isla",
     "allow-arrastrar-isla"
