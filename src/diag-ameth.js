@@ -28,7 +28,7 @@
   }
   var h = document.documentElement;
   return JSON.stringify({
-    tipo: 'piel', url: location.pathname.slice(0, 40), lista: !!window.__lifeosPielLista, hojas: (document.adoptedStyleSheets || []).length,
+    tipo: 'piel', url: location.pathname.slice(0, 40), lista: !!window.__lifeosPielLista, cambios: window.__lifeosPielCambios, hojas: (document.adoptedStyleSheets || []).length,
     html: [h.getAttribute('data-theme'), h.getAttribute('data-mode'), String(h.className).slice(0, 80)],
     n: claves.length, vars: claves.slice(0, 70).join(',').slice(0, 700), muestra: muestra, fondo: fondo
   });

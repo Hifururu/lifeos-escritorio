@@ -67,6 +67,12 @@
     '  background-size: auto, auto, 32px 32px, 32px 32px !important;',
     '  background-attachment: fixed !important;',
     '}',
+    // la cuadrícula y el brillo encima de todo (muy suave y sin tapar clics), porque Claude pinta fondos sólidos
+    'html body::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 2147483000;',
+    '  background-image: radial-gradient(900px 500px at 100% 0%, rgba(255, 79, 154, .07), transparent 60%),',
+    '    radial-gradient(800px 500px at 0% 100%, rgba(0, 229, 255, .06), transparent 60%),',
+    '    linear-gradient(rgba(0, 229, 255, .035) 1px, transparent 1px), linear-gradient(90deg, rgba(0, 229, 255, .035) 1px, transparent 1px);',
+    '  background-size: auto, auto, 32px 32px, 32px 32px; }',
     // letras de Life OS (si no se pueden cargar, queda la del sistema)
     'html body, html body :is(p, li, h1, h2, h3, h4, span, div, button, input, textarea, a, label, [contenteditable]):not(code, pre, pre *, code *, kbd, samp, .font-mono, .font-mono *) {',
     "  font-family: 'M PLUS Rounded 1c', 'Space Grotesk', 'Segoe UI', system-ui, sans-serif !important;",
@@ -82,14 +88,108 @@
     '}'
   ].join('\n');
 
+  // ---- Diseño nuevo de Claude (2026, «cds»): sus colores tienen otros nombres. En vez de adivinarlos, se leen
+  // todas las variables de color que aplican a <html> y se pasan a la paleta de Life OS según cómo son:
+  // grises oscuros (fondos) → morados oscuros; claros (textos) → blanco celeste; naranjos (marca) → rosado;
+  // azules → cian. Rojos y verdes (errores, éxito) se dejan. Se respeta la transparencia de cada uno.
+  var lienzo = null, ctx = null, sonda = null;
+  function rgba(valor) {
+    if (!ctx) {
+      lienzo = document.createElement('canvas'); lienzo.width = lienzo.height = 1;
+      ctx = lienzo.getContext('2d', { willReadFrequently: true });
+    }
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = '#010203';
+    ctx.fillStyle = valor;
+    if (ctx.fillStyle === '#010203' && !/^#010203$/i.test(valor)) return null;   // no es un color
+    ctx.fillRect(0, 0, 1, 1);
+    var d = ctx.getImageData(0, 0, 1, 1).data;
+    return [d[0], d[1], d[2], d[3] / 255];
+  }
+  function hsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    var max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, h = 0, s = 0;
+    if (max !== min) {
+      var d = max - min; s = l > .5 ? d / (2 - max - min) : d / (max + min);
+      h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60;
+    }
+    return [h, s, l];
+  }
+  function nuevo(c) {
+    var t = hsl(c[0], c[1], c[2]), h = t[0], s = t[1], l = t[2], a = +c[3].toFixed(3);
+    var croma = s * (1 - Math.abs(2 * l - 1));
+    var H, S, L;
+    if (croma < .12) {
+      if (l < .5) { H = 262; S = 72; L = Math.round((.045 + l * .85) * 100); }       // fondos
+      else { H = 205; S = l > .9 ? 100 : 70; L = Math.round(l * 100); }               // textos
+    } else if (h >= 12 && h < 60) { H = 334; S = 100; L = Math.max(58, Math.min(72, Math.round(l * 100))); }  // marca → rosado
+    else if (h >= 180 && h < 265) { H = 186; S = 100; L = Math.max(45, Math.min(70, Math.round(l * 100))); }  // azules → cian
+    else if (h >= 265 && h < 320) { H = 262; S = 100; L = Math.round(l * 100); }      // morados
+    else return null;                                                                // rojos, verdes, amarillos: igual
+    return 'hsl(' + H + ' ' + S + '% ' + L + '% / ' + a + ')';
+  }
+  var NO_TOCAR = /code|syntax|hljs|shiki|prism|token|diff|chart|danger|error|warning|success|green|red|yellow/i;
+  var LETRA = "'M PLUS Rounded 1c', 'Space Grotesk', 'Segoe UI', system-ui, sans-serif";
+  var hojaCds = null;
+  function recolorear() {
+    if (!hojaCds) return;
+    hojaCds.disabled = true;   // leer los colores originales de Claude, no los ya cambiados
+    var raiz = document.documentElement, nombres = {};
+    for (var i = 0; i < document.styleSheets.length; i++) {
+      var reglas; try { reglas = document.styleSheets[i].cssRules; } catch (_) { continue; }
+      (function recorrer(lista) {
+        for (var j = 0; j < lista.length; j++) {
+          var r = lista[j];
+          if (r.cssRules && r.cssRules.length) recorrer(r.cssRules);
+          if (!r.style || !r.selectorText) continue;
+          var aplica = false; try { aplica = raiz.matches(r.selectorText.replace(/::?[\w-]+(\([^)]*\))?$/g, '') || '*'); } catch (_) { aplica = false; }
+          if (!aplica) continue;
+          (r.style.cssText.match(/--[\w-]+(?=\s*:)/g) || []).forEach(function (n) { nombres[n] = 1; });
+        }
+      })(reglas);
+    }
+    var cs = getComputedStyle(raiz), lineas = [];
+    Object.keys(nombres).forEach(function (n) {
+      if (/^--(font|cds-font|default-font)/.test(n)) {
+        if (/sans|serif|ui|system|anthropic|default|voice/.test(n) && !/mono|code|weight|wght|size/.test(n)) lineas.push(n + ': ' + LETRA + ' !important;');
+        return;
+      }
+      if (NO_TOCAR.test(n)) return;
+      var v = cs.getPropertyValue(n).trim();
+      if (!v || v.length > 60 || /var\(|gradient|url\(|,.*,.*,.*,/.test(v) && !/^(rgb|hsl|oklch|oklab|lab|lch|color)\(/.test(v)) return;
+      var c = rgba(v); if (!c) return;
+      var x = nuevo(c); if (x) lineas.push(n + ': ' + x + ' !important;');
+    });
+    try { hojaCds.replaceSync(':root:root:root, html.cds-root, html[data-mode] {\n' + lineas.join('\n') + '\n}'); } catch (_) { /* nada */ }
+    hojaCds.disabled = window.__lifeosPiel === false;
+    window.__lifeosPielCambios = lineas.length;
+  }
+  var espera = null;
+  function pronto() { clearTimeout(espera); espera = setTimeout(recolorear, 250); }
+
   function poner() {
     try {
       var hoja = new CSSStyleSheet();
       hoja.replaceSync(css);
       hoja.disabled = window.__lifeosPiel === false;
-      document.adoptedStyleSheets = document.adoptedStyleSheets.concat([hoja]);
+      hojaCds = new CSSStyleSheet();
+      document.adoptedStyleSheets = document.adoptedStyleSheets.concat([hojaCds, hoja]);
       // La bandeja la prende y apaga sin recargar.
-      window.__lifeosPielPoner = function (si) { hoja.disabled = !si; };
+      window.__lifeosPielPoner = function (si) { hoja.disabled = !si; hojaCds.disabled = !si; };
+      // Claude carga sus estilos de a poco y puede cambiar de modo claro/oscuro: se recalcula cuando pasa.
+      document.addEventListener('DOMContentLoaded', pronto);
+      addEventListener('load', pronto);
+      setTimeout(pronto, 2500);
+      new MutationObserver(pronto).observe(document.documentElement, { attributes: true, attributeFilter: ['data-mode', 'data-theme', 'class'] });
+      new MutationObserver(function (cambios) {
+        for (var i = 0; i < cambios.length; i++) {
+          var c = cambios[i];
+          for (var j = 0; j < c.addedNodes.length; j++) {
+            var n = c.addedNodes[j];
+            if (n.nodeName === 'LINK' || n.nodeName === 'STYLE') { n.addEventListener && n.addEventListener('load', pronto); pronto(); return; }
+          }
+        }
+      }).observe(document.documentElement, { childList: true, subtree: true });
     } catch (_) { /* navegador viejo: sin piel */ }
     // Letras: se piden a Google Fonts; si la página no lo permite, no pasa nada.
     try {
