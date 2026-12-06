@@ -55,6 +55,8 @@ struct Ajustes {
     /// esquina de arriba a la izquierda y tamaño, en píxeles.
     ameth_url: Option<String>,
     ventana_ameth: Option<(i32, i32, u32, u32)>,
+    /// Ponerle a Claude los colores y letras de Life OS en esa ventana.
+    piel_ameth: bool,
 }
 
 impl Default for Ajustes {
@@ -69,6 +71,7 @@ impl Default for Ajustes {
             carpeta_companera: None,
             ameth_url: None,
             ventana_ameth: None,
+            piel_ameth: true,
         }
     }
 }
@@ -92,6 +95,7 @@ struct Marcas {
     silencio: CheckMenuItem<Wry>,
     atajos: Vec<CheckMenuItem<Wry>>,
     inicio: CheckMenuItem<Wry>,
+    piel: CheckMenuItem<Wry>,
 }
 
 // ---------------------------------------------------------------- ajustes guardados
@@ -332,9 +336,13 @@ fn mostrar_ameth(app: &AppHandle, direccion: Option<String>) {
     }
 }
 
+/// Colores, fondo y letras de Life OS encima de claude.ai (solo apariencia).
+const PIEL_AMETH: &str = include_str!("../../src/piel-ameth.js");
+
 fn crear_ameth(app: &AppHandle, u: Url) -> tauri::Result<()> {
     let app2 = app.clone();
-    let lugar = app.state::<Estado>().ajustes.lock().unwrap().ventana_ameth;
+    let a = app.state::<Estado>().ajustes.lock().unwrap().clone();
+    let (lugar, piel) = (a.ventana_ameth, a.piel_ameth);
     // Claude se ve como en Chrome (sin la marca de la app, que es solo para Life OS).
     let agente_claude = agente().split(" LifeOSApp/").next().unwrap_or_default().to_string();
     let mut b = WebviewWindowBuilder::new(app, "ameth", WebviewUrl::External(u))
@@ -344,6 +352,7 @@ fn crear_ameth(app: &AppHandle, u: Url) -> tauri::Result<()> {
         .theme(Some(tauri::Theme::Dark))
         .background_color(tauri::window::Color(11, 13, 23, 255))
         .user_agent(&agente_claude)
+        .initialization_script(&format!("window.__lifeosPiel = {piel};\n{PIEL_AMETH}"))
         .on_navigation(move |u| {
             if queda_en_ameth(u) {
                 true
@@ -773,6 +782,17 @@ fn al_menu(app: &AppHandle, id: &str) {
             poner_isla(app, si && !al_frente);
             guardar_ajustes(app);
         }
+        "piel" => {
+            let si = {
+                let mut a = estado.ajustes.lock().unwrap();
+                a.piel_ameth = !a.piel_ameth;
+                a.piel_ameth
+            };
+            guardar_ajustes(app);
+            if let Some(w) = app.get_webview_window("ameth") {
+                let _ = w.eval(&format!("window.__lifeosPiel = {si}; window.__lifeosPielPoner && window.__lifeosPielPoner({si})"));
+            }
+        }
         "silencio" => {
             let mut a = estado.ajustes.lock().unwrap();
             a.silencio = !a.silencio;
@@ -827,6 +847,7 @@ fn marcar_menu(app: &AppHandle) {
     if let Some(m) = menu.as_ref() {
         let _ = m.isla.set_checked(a.isla);
         let _ = m.silencio.set_checked(a.silencio);
+        let _ = m.piel.set_checked(a.piel_ameth);
         for (i, c) in m.atajos.iter().enumerate() {
             let _ = c.set_checked(ATAJOS[i].0 == a.atajo);
         }
@@ -838,6 +859,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
     let a = app.state::<Estado>().ajustes.lock().unwrap().clone();
     let abrir = MenuItemBuilder::with_id("abrir", "Abrir Life OS").build(app)?;
     let ameth = MenuItemBuilder::with_id("ameth", "Hablar con Ameth").build(app)?;
+    let piel = CheckMenuItemBuilder::with_id("piel", "Colores de Life OS en Ameth").checked(a.piel_ameth).build(app)?;
     let isla = CheckMenuItemBuilder::with_id("isla", "Mostrar a Ameth arriba").checked(a.isla).build(app)?;
     let silencio = CheckMenuItemBuilder::with_id("silencio", "Silenciar avisos").checked(a.silencio).build(app)?;
     let mut atajos = Vec::new();
@@ -867,13 +889,14 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .separator()
 
         .item(&sub)
+        .item(&piel)
         .item(&inicio)
         .separator()
         .item(&recargar)
         .item(&actualizar)
         .item(&salir)
         .build()?;
-    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio });
+    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio, piel });
 
     let mut bandeja = TrayIconBuilder::with_id("bandeja")
         .tooltip("Life OS")
