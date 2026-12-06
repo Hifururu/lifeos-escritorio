@@ -1,6 +1,6 @@
 [package]
 name = "lifeos"
-version = "0.4.1"
+version = "0.5.0"
 description = "Life OS y Mane en el escritorio"
 authors = ["Felipe"]
 edition = "2021"

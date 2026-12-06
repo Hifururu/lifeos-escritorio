@@ -51,6 +51,10 @@ struct Ajustes {
     pos_companera: Option<(i32, i32)>,
     /// Carpeta con los archivos del personaje. Sin valor = Documentos/Servidor/Life OS escritorio/companera.
     carpeta_companera: Option<String>,
+    /// El proyecto Ameth en Claude (la última dirección que pidió Life OS) y dónde dejaste su ventana:
+    /// esquina de arriba a la izquierda y tamaño, en píxeles.
+    ameth_url: Option<String>,
+    ventana_ameth: Option<(i32, i32, u32, u32)>,
 }
 
 impl Default for Ajustes {
@@ -63,6 +67,8 @@ impl Default for Ajustes {
             companera: true,
             pos_companera: None,
             carpeta_companera: None,
+            ameth_url: None,
+            ventana_ameth: None,
         }
     }
 }
@@ -275,6 +281,106 @@ fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     w.on_window_event(move |ev| {
         if let WindowEvent::Moved(pos) = ev {
             recordar_isla(&w2, *pos);
+        }
+    });
+    Ok(())
+}
+
+// ---------------------------------------------------------------- hablar con Ameth (el proyecto Ameth en Claude)
+//
+// Una ventana aparte con claude.ai adentro. Cerrarla solo la esconde, así la conversación sigue donde la dejaste.
+// La sesión de Claude queda guardada en la app (igual que la de Life OS).
+
+/// Solo direcciones de Claude: la página no puede abrir cualquier sitio en esta ventana.
+fn es_de_claude(u: &Url) -> bool {
+    let host = u.host_str().unwrap_or("");
+    u.scheme() == "https" && ["claude.ai", "claude.com"].iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
+}
+
+/// Lo que puede cargarse dentro de la ventana de Ameth (Claude y sus inicios de sesión). Lo demás va al navegador.
+fn queda_en_ameth(u: &Url) -> bool {
+    let host = u.host_str().unwrap_or("");
+    let propios = ["claude.ai", "claude.com", "anthropic.com", "accounts.google.com", "appleid.apple.com"];
+    matches!(u.scheme(), "about" | "data" | "blob")
+        || (u.scheme() == "https" && propios.iter().any(|h| host == *h || host.ends_with(&format!(".{h}"))))
+}
+
+fn mostrar_ameth(app: &AppHandle, direccion: Option<String>) {
+    let estado = app.state::<Estado>();
+    let pedida = direccion.and_then(|d| Url::parse(&d).ok()).filter(es_de_claude);
+    if let Some(u) = &pedida {
+        let cambio = estado.ajustes.lock().unwrap().ameth_url.as_deref() != Some(u.as_str());
+        if cambio {
+            estado.ajustes.lock().unwrap().ameth_url = Some(u.to_string());
+            guardar_ajustes(app);
+        }
+    }
+    if let Some(w) = app.get_webview_window("ameth") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let guardada = estado.ajustes.lock().unwrap().ameth_url.clone();
+    let Some(u) = pedida.or_else(|| guardada.and_then(|d| Url::parse(&d).ok())) else {
+        // Todavía no sabe cuál es el proyecto: Life OS lo explica.
+        mostrar_principal(app, Some("/conector".into()));
+        return;
+    };
+    if let Err(e) = crear_ameth(app, u) {
+        aviso(app, &format!("No se pudo abrir la ventana de Ameth: {e}"));
+    }
+}
+
+fn crear_ameth(app: &AppHandle, u: Url) -> tauri::Result<()> {
+    let app2 = app.clone();
+    let lugar = app.state::<Estado>().ajustes.lock().unwrap().ventana_ameth;
+    // Claude se ve como en Chrome (sin la marca de la app, que es solo para Life OS).
+    let agente_claude = agente().split(" LifeOSApp/").next().unwrap_or_default().to_string();
+    let mut b = WebviewWindowBuilder::new(app, "ameth", WebviewUrl::External(u))
+        .title("Ameth · Life OS")
+        .inner_size(480.0, 780.0)
+        .min_inner_size(360.0, 480.0)
+        .theme(Some(tauri::Theme::Dark))
+        .background_color(tauri::window::Color(11, 13, 23, 255))
+        .user_agent(&agente_claude)
+        .on_navigation(move |u| {
+            if queda_en_ameth(u) {
+                true
+            } else {
+                let _ = app2.opener().open_url(u.as_str(), None::<&str>);
+                false
+            }
+        });
+    if lugar.is_none() {
+        b = b.center();
+    }
+    let w = b.build()?;
+    if let Some((x, y, ancho, alto)) = lugar {
+        // Solo si ese lugar sigue dentro de algún monitor (por si desconectaste uno).
+        let dentro = w.available_monitors().unwrap_or_default().iter().any(|m| {
+            let (p, t) = (m.position(), m.size());
+            x + 40 >= p.x && y >= p.y && x + 40 < p.x + t.width as i32 && y + 40 < p.y + t.height as i32
+        });
+        if dentro {
+            let _ = w.set_size(tauri::PhysicalSize::new(ancho.max(300), alto.max(400)));
+            let _ = w.set_position(PhysicalPosition::new(x, y));
+        } else {
+            let _ = w.center();
+        }
+    }
+    let w2 = w.clone();
+    let app3 = app.clone();
+    w.on_window_event(move |ev| {
+        if let WindowEvent::CloseRequested { api, .. } = ev {
+            api.prevent_close();
+            if let (Ok(p), Ok(t)) = (w2.outer_position(), w2.inner_size()) {
+                if !w2.is_minimized().unwrap_or(false) && !w2.is_maximized().unwrap_or(false) {
+                    app3.state::<Estado>().ajustes.lock().unwrap().ventana_ameth = Some((p.x, p.y, t.width, t.height));
+                    guardar_ajustes(&app3);
+                }
+            }
+            let _ = w2.hide();
         }
     });
     Ok(())
@@ -545,6 +651,12 @@ fn abrir_principal(app: AppHandle, ruta: Option<String>) {
     mostrar_principal(&app, ruta);
 }
 
+/// «Hablar con Ameth»: abre (o trae al frente) la ventana con el proyecto Ameth de Claude.
+#[tauri::command]
+fn abrir_ameth(app: AppHandle, url: Option<String>) {
+    mostrar_ameth(&app, url);
+}
+
 /// Aviso del sistema (con sonido). En concentración el servidor ya solo manda los importantes.
 #[tauri::command]
 fn avisar(app: AppHandle, estado: tauri::State<Estado>, titulo: String, texto: String, ruta: Option<String>) {
@@ -644,6 +756,7 @@ fn al_menu(app: &AppHandle, id: &str) {
     let estado = app.state::<Estado>();
     match id {
         "abrir" => mostrar_principal(app, None),
+        "ameth" => mostrar_ameth(app, None),
         "isla" => {
             let si = {
                 let mut a = estado.ajustes.lock().unwrap();
@@ -683,7 +796,7 @@ fn al_menu(app: &AppHandle, id: &str) {
             tauri::async_runtime::spawn(async move { actualizar(app, true).await });
         }
         "recargar" => {
-            for etiqueta in ["isla", "principal"] {
+            for etiqueta in ["isla", "principal", "ameth"] {
                 if let Some(w) = app.get_webview_window(etiqueta) {
                     let _ = w.eval("location.reload()");
                 }
@@ -718,6 +831,7 @@ fn marcar_menu(app: &AppHandle) {
 fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
     let a = app.state::<Estado>().ajustes.lock().unwrap().clone();
     let abrir = MenuItemBuilder::with_id("abrir", "Abrir Life OS").build(app)?;
+    let ameth = MenuItemBuilder::with_id("ameth", "Hablar con Ameth").build(app)?;
     let isla = CheckMenuItemBuilder::with_id("isla", "Mostrar a Ameth arriba").checked(a.isla).build(app)?;
     let silencio = CheckMenuItemBuilder::with_id("silencio", "Silenciar avisos").checked(a.silencio).build(app)?;
     let mut atajos = Vec::new();
@@ -740,6 +854,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
     let salir = MenuItemBuilder::with_id("salir", "Salir").build(app)?;
     let menu = MenuBuilder::new(app)
         .item(&abrir)
+        .item(&ameth)
         .item(&isla)
         .item(&centro)
         .item(&silencio)
@@ -792,6 +907,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             abrir_principal,
+            abrir_ameth,
             avisar,
             ajustar_isla,
             arrastrar_isla,

@@ -5,6 +5,7 @@ fn main() {
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(&[
                 "abrir_principal",
+                "abrir_ameth",
                 "avisar",
                 "ajustar_isla",
                 "arrastrar_isla",

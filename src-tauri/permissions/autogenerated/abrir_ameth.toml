@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-abrir-ameth"
+description = "Enables the abrir_ameth command without any pre-configured scope."
+commands.allow = ["abrir_ameth"]
+
+[[permission]]
+identifier = "deny-abrir-ameth"
+description = "Denies the abrir_ameth command without any pre-configured scope."
+commands.deny = ["abrir_ameth"]
