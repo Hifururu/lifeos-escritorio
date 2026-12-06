@@ -338,6 +338,18 @@ fn mostrar_ameth(app: &AppHandle, direccion: Option<String>) {
 
 /// Colores, fondo y letras de Life OS encima de claude.ai (solo apariencia).
 const PIEL_AMETH: &str = include_str!("../../src/piel-ameth.js");
+/// Revisa si la piel quedó puesta y qué nombres de colores usa Claude (sin leer textos), para ajustarla.
+const DIAG_AMETH: &str = include_str!("../../src/diag-ameth.js");
+static REPORTES_AMETH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Manda un reporte a Life OS a través de la ventana principal (la de Claude no puede hablar con Life OS).
+fn reportar_a_life_os(app: &AppHandle, json_js: &str) {
+    if let Some(p) = principal(app) {
+        let _ = p.eval(&format!(
+            "try{{fetch('/mane/app-reporte',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:{json_js}}})}}catch(e){{}}"
+        ));
+    }
+}
 
 fn crear_ameth(app: &AppHandle, u: Url) -> tauri::Result<()> {
     let app2 = app.clone();
@@ -356,10 +368,27 @@ fn crear_ameth(app: &AppHandle, u: Url) -> tauri::Result<()> {
         .on_navigation(move |u| {
             if queda_en_ameth(u) {
                 true
-            } else {
+            } else if matches!(u.scheme(), "http" | "https") {
                 let _ = app2.opener().open_url(u.as_str(), None::<&str>);
                 false
+            } else {
+                // Enlaces a otros programas (claude://, etc.): no se abren solos; queda anotado para revisarlo.
+                let que = serde_json::json!({"tipo": "ameth_nav", "url": format!("{}://{}", u.scheme(), u.host_str().unwrap_or(""))});
+                reportar_a_life_os(&app2, &serde_json::to_string(&que.to_string()).unwrap_or_default());
+                false
             }
+        })
+        .on_page_load(|w, carga| {
+            if carga.event() != tauri::webview::PageLoadEvent::Finished
+                || REPORTES_AMETH.fetch_add(1, Ordering::SeqCst) >= 4
+            {
+                return;
+            }
+            tauri::async_runtime::spawn(async move {
+                tokio_sleep(6).await;
+                let app = w.app_handle().clone();
+                let _ = w.eval_with_callback(DIAG_AMETH, move |res| reportar_a_life_os(&app, &res));
+            });
         });
     if lugar.is_none() {
         b = b.center();
