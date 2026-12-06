@@ -652,8 +652,10 @@ fn abrir_principal(app: AppHandle, ruta: Option<String>) {
 }
 
 /// «Hablar con Ameth»: abre (o trae al frente) la ventana con el proyecto Ameth de Claude.
+/// Tiene que ser `async`: en Windows, crear una ventana desde un comando normal (que corre en el hilo principal)
+/// deja la app pegada.
 #[tauri::command]
-fn abrir_ameth(app: AppHandle, url: Option<String>) {
+async fn abrir_ameth(app: AppHandle, url: Option<String>) {
     mostrar_ameth(&app, url);
 }
 
@@ -756,7 +758,11 @@ fn al_menu(app: &AppHandle, id: &str) {
     let estado = app.state::<Estado>();
     match id {
         "abrir" => mostrar_principal(app, None),
-        "ameth" => mostrar_ameth(app, None),
+        // Fuera del hilo principal, por lo mismo que abrir_ameth.
+        "ameth" => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { mostrar_ameth(&app, None) });
+        }
         "isla" => {
             let si = {
                 let mut a = estado.ajustes.lock().unwrap();
