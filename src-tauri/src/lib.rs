@@ -59,6 +59,8 @@ struct Ajustes {
     ancho_panel_ameth: u32,
     /// Ponerle a Claude los colores y letras de Life OS en esa ventana.
     piel_ameth: bool,
+    /// Anotar en Life OS qué programa usas cada minuto (solo el nombre). Se pausa desde la bandeja.
+    actividad: bool,
 }
 
 impl Default for Ajustes {
@@ -75,6 +77,7 @@ impl Default for Ajustes {
             ventana_ameth: None,
             ancho_panel_ameth: 440,
             piel_ameth: true,
+            actividad: true,
         }
     }
 }
@@ -90,6 +93,8 @@ struct Estado {
     zona: Mutex<(f64, f64, f64, f64)>,
     /// Hay un programa en pantalla completa adelante (un juego, un video): la isla se esconde.
     completa: AtomicBool,
+    /// La cámara o el micrófono están en uso (una llamada): los avisos no suenan.
+    llamada: AtomicBool,
 }
 
 /// Las casillas del menú de la bandeja, para mantenerlas al día.
@@ -99,6 +104,7 @@ struct Marcas {
     atajos: Vec<CheckMenuItem<Wry>>,
     inicio: CheckMenuItem<Wry>,
     piel: CheckMenuItem<Wry>,
+    actividad: CheckMenuItem<Wry>,
 }
 
 // ---------------------------------------------------------------- ajustes guardados
@@ -738,6 +744,11 @@ struct Activa {
     inactivo: u64,
     /// Rectángulo del monitor donde está esa ventana (izquierda, arriba, derecha, abajo; en píxeles de pantalla).
     monitor: (i32, i32, i32, i32),
+    /// La cámara o el micrófono los está usando algún programa (lo dice Windows en su registro de privacidad).
+    camara: bool,
+    microfono: bool,
+    /// Si Felipe deja que se anote la actividad (casilla de la bandeja). La isla solo manda el nombre del programa.
+    registrar: bool,
 }
 
 #[tauri::command]
@@ -790,8 +801,68 @@ fn ventana_activa_so() -> Option<Activa> {
             && r.bottom >= mi.rcMonitor.bottom;
         let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
         let inactivo = if GetLastInputInfo(&mut li) != 0 { GetTickCount().wrapping_sub(li.dwTime) as u64 / 1000 } else { 0 };
-        Some(Activa { exe, titulo, completa, inactivo, monitor })
+        Some(Activa { exe, titulo, completa, inactivo, monitor, camara: false, microfono: false, registrar: true })
     }
+}
+
+/// ¿Algún programa está usando la cámara («webcam») o el micrófono («microphone»)? Windows lo anota en
+/// HKCU\...\CapabilityAccessManager\ConsentStore: mientras se usa, «LastUsedTimeStop» vale 0. Solo lectura.
+#[cfg(windows)]
+fn en_uso(cual: &str) -> bool {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
+    fn w(t: &str) -> Vec<u16> {
+        t.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    // SAFETY: lecturas del registro con búferes propios; cada clave abierta se cierra.
+    unsafe fn valor(h: HKEY, nombre: &str) -> Option<u64> {
+        let mut v: u64 = 0;
+        let mut tam = 8u32;
+        let n = w(nombre);
+        (RegQueryValueExW(h, n.as_ptr(), null(), null_mut(), &mut v as *mut u64 as *mut u8, &mut tam) == 0).then_some(v)
+    }
+    unsafe fn alguna(h: HKEY) -> bool {
+        let mut i = 0u32;
+        loop {
+            let mut nombre = [0u16; 512];
+            let mut largo = nombre.len() as u32;
+            if RegEnumKeyExW(h, i, nombre.as_mut_ptr(), &mut largo, null(), null_mut(), null_mut(), null_mut()) != 0 {
+                return false;
+            }
+            i += 1;
+            let mut sub: HKEY = null_mut();
+            if RegOpenKeyExW(h, nombre.as_ptr(), 0, KEY_READ, &mut sub) != 0 {
+                continue;
+            }
+            let (partio, paro) = (valor(sub, "LastUsedTimeStart"), valor(sub, "LastUsedTimeStop"));
+            RegCloseKey(sub);
+            if partio.unwrap_or(0) > 0 && paro == Some(0) {
+                return true;
+            }
+        }
+    }
+    let base = format!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{cual}");
+    unsafe {
+        for ruta in [base.clone(), format!("{base}\\NonPackaged")] {
+            let mut h: HKEY = null_mut();
+            let r = w(&ruta);
+            if RegOpenKeyExW(HKEY_CURRENT_USER, r.as_ptr(), 0, KEY_READ, &mut h) == 0 {
+                let si = alguna(h);
+                RegCloseKey(h);
+                if si {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn en_uso(_cual: &str) -> bool {
+    false
 }
 
 /// En Mac todavía no: Ameth se guía solo por la hora.
@@ -808,9 +879,21 @@ fn vigilar_contexto(app: &AppHandle) {
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
         .unwrap_or_default();
+    let mut vuelta: u32 = 0;
+    let (mut camara, mut microfono) = (false, false);
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        let Some(v) = ventana_activa_so() else { continue };
+        let Some(mut v) = ventana_activa_so() else { continue };
+        // Cámara y micrófono: cada ~15 s basta (es leer el registro de privacidad de Windows).
+        if vuelta % 10 == 0 {
+            camara = en_uso("webcam");
+            microfono = en_uso("microphone");
+            app.state::<Estado>().llamada.store(camara || microfono, Ordering::SeqCst);
+        }
+        vuelta = vuelta.wrapping_add(1);
+        v.camara = camara;
+        v.microfono = microfono;
+        v.registrar = app.state::<Estado>().ajustes.lock().unwrap().actividad;
         let exe = v.exe.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
         // El escritorio (explorer) y la propia app no cuentan como pantalla completa. Y solo esconde la isla si ese
         // programa está en el mismo monitor que ella (el juego en la pantalla principal no tapa la isla de la secundaria).
@@ -877,7 +960,8 @@ async fn panel_ameth(app: AppHandle, accion: String, ancho: Option<u32>) -> serd
 #[tauri::command]
 fn avisar(app: AppHandle, estado: tauri::State<Estado>, titulo: String, texto: String, ruta: Option<String>) {
     let _ = ruta;
-    if estado.ajustes.lock().unwrap().silencio {
+    // Silenciado desde la bandeja, o en una llamada (cámara o micrófono en uso): no suena ni aparece.
+    if estado.ajustes.lock().unwrap().silencio || estado.llamada.load(Ordering::SeqCst) {
         return;
     }
     let aviso = app.notification().builder().title(titulo).body(texto);
@@ -1004,6 +1088,12 @@ fn al_menu(app: &AppHandle, id: &str) {
             drop(a);
             guardar_ajustes(app);
         }
+        "actividad" => {
+            let mut a = estado.ajustes.lock().unwrap();
+            a.actividad = !a.actividad;
+            drop(a);
+            guardar_ajustes(app);
+        }
         "inicio" => {
             let al = app.autolaunch();
             if al.is_enabled().unwrap_or(false) {
@@ -1053,6 +1143,7 @@ fn marcar_menu(app: &AppHandle) {
         let _ = m.isla.set_checked(a.isla);
         let _ = m.silencio.set_checked(a.silencio);
         let _ = m.piel.set_checked(a.piel_ameth);
+        let _ = m.actividad.set_checked(a.actividad);
         for (i, c) in m.atajos.iter().enumerate() {
             let _ = c.set_checked(ATAJOS[i].0 == a.atajo);
         }
@@ -1067,6 +1158,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
     let piel = CheckMenuItemBuilder::with_id("piel", "Colores de Life OS en Ameth").checked(a.piel_ameth).build(app)?;
     let isla = CheckMenuItemBuilder::with_id("isla", "Mostrar a Ameth arriba").checked(a.isla).build(app)?;
     let silencio = CheckMenuItemBuilder::with_id("silencio", "Silenciar avisos").checked(a.silencio).build(app)?;
+    let actividad = CheckMenuItemBuilder::with_id("actividad", "Registrar actividad del PC").checked(a.actividad).build(app)?;
     let mut atajos = Vec::new();
     for (i, (tecla, nombre)) in ATAJOS.iter().enumerate() {
         atajos.push(CheckMenuItemBuilder::with_id(format!("atajo{i}"), *nombre).checked(a.atajo == *tecla).build(app)?);
@@ -1091,6 +1183,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&isla)
         .item(&centro)
         .item(&silencio)
+        .item(&actividad)
         .separator()
 
         .item(&sub)
@@ -1101,7 +1194,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&actualizar)
         .item(&salir)
         .build()?;
-    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio, piel });
+    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio, piel, actividad });
 
     let mut bandeja = TrayIconBuilder::with_id("bandeja")
         .tooltip("Life OS")
@@ -1161,6 +1254,7 @@ pub fn run() {
                 arrastrando_companera: AtomicBool::new(false),
                 zona: Mutex::new((0.0, 0.0, 0.0, 0.0)),
                 completa: AtomicBool::new(false),
+                llamada: AtomicBool::new(false),
             });
             // Al prender el computador parte escondida: solo Ameth arriba y el ícono en la bandeja.
             let oculta = std::env::args().any(|a| a == "--oculta");
