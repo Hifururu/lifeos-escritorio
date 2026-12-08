@@ -1069,7 +1069,11 @@ fn vigilar_contexto(app: &AppHandle) {
         });
         let completa = v.completa && misma_pantalla && !v.titulo.is_empty() && exe != "explorer.exe" && exe != propio;
         let estado = app.state::<Estado>();
-        if estado.completa.swap(completa, Ordering::SeqCst) != completa {
+        // Mientras la isla pregunta algo, tocarla o acercar el mouse no la esconde ni la mueve.
+        if estado.pregunta.lock().unwrap().is_some() && exe == propio {
+            continue;
+        }
+        if estado.completa.swap(completa, Ordering::SeqCst) != completa && estado.pregunta.lock().unwrap().is_none() {
             let al_frente = ventana_principal(&app).map(|w| w.is_focused().unwrap_or(false)).unwrap_or(false);
             poner_isla(&app, !al_frente);
         }

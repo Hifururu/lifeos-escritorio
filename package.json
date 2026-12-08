@@ -1,7 +1,7 @@
 {
   "name": "lifeos-escritorio",
   "private": true,
-  "version": "0.9.1",
+  "version": "0.9.2",
   "scripts": { "tauri": "tauri" },
   "devDependencies": { "@tauri-apps/cli": "^2" }
 }
