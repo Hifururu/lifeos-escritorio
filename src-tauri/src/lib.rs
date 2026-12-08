@@ -103,6 +103,9 @@ struct Estado {
     cine: AtomicBool,
     /// Programas que la app vio adelante: nombre del .exe → dónde está. Solo estos se pueden abrir con una orden.
     programas: Mutex<BTreeMap<String, String>>,
+    /// Mientras la isla pregunta algo («¿Modo cine?»), se pone arriba al centro de ESE monitor (centro y borde de
+    /// arriba, en píxeles), aunque normalmente viva en otro.
+    pregunta: Mutex<Option<(i32, i32)>>,
 }
 
 /// Las casillas del menú de la bandeja, para mantenerlas al día.
@@ -244,6 +247,11 @@ fn centrar_isla(w: &WebviewWindow, ancho: f64) {
     w.app_handle().state::<Estado>().arrastrando.store(false, Ordering::SeqCst);
     let escala = w.scale_factor().unwrap_or(1.0);
     let ancho_px = (ancho * escala).round() as i32;
+    let pregunta = *w.app_handle().state::<Estado>().pregunta.lock().unwrap();
+    if let Some((cx, arriba)) = pregunta {
+        let _ = w.set_position(PhysicalPosition::new(cx - ancho_px / 2, arriba));
+        return;
+    }
     let guardada = w.app_handle().state::<Estado>().ajustes.lock().unwrap().pos;
     let monitores = w.available_monitors().unwrap_or_default();
     if let Some((cx, arriba)) = guardada {
@@ -1254,17 +1262,25 @@ fn modo_cine(estado: tauri::State<Estado>, si: bool) {
     estado.cine.store(si, Ordering::SeqCst);
 }
 
-/// La isla se muestra un momento aunque haya un video en pantalla completa (para preguntar «¿Modo cine?»), y
-/// después vuelve a lo normal.
+/// La isla se muestra un momento aunque haya un video en pantalla completa (para preguntar «¿Modo cine?»), arriba al
+/// centro del monitor de ese video (`monitor` = izquierda, arriba, derecha, abajo en píxeles), y después vuelve a su
+/// lugar de siempre.
 #[tauri::command]
-fn isla_pregunta(app: AppHandle, ver: bool) {
+fn isla_pregunta(app: AppHandle, ver: bool, monitor: Option<(i32, i32, i32, i32)>) {
+    let Some(w) = app.get_webview_window("isla") else { return };
+    let escala = w.scale_factor().unwrap_or(1.0);
+    let ancho = w.outer_size().map(|t| t.width as f64 / escala).unwrap_or(110.0);
     if ver {
-        if let Some(w) = app.get_webview_window("isla") {
-            let _ = w.eval("window.ManeOculta = false;");
-            let _ = w.show();
+        if let Some((l, a, d, _)) = monitor {
+            *app.state::<Estado>().pregunta.lock().unwrap() = Some(((l + d) / 2, a + (ARRIBA * escala).round() as i32 + 4));
         }
+        centrar_isla(&w, ancho);
+        let _ = w.eval("window.ManeOculta = false;");
+        let _ = w.show();
     } else {
-        let al_frente = ventana_principal(&app).map(|w| w.is_focused().unwrap_or(false)).unwrap_or(false);
+        *app.state::<Estado>().pregunta.lock().unwrap() = None;
+        centrar_isla(&w, ancho);
+        let al_frente = ventana_principal(&app).map(|v| v.is_focused().unwrap_or(false)).unwrap_or(false);
         poner_isla(&app, !al_frente);
     }
 }
@@ -1629,6 +1645,7 @@ pub fn run() {
                 llamada: AtomicBool::new(false),
                 cine: AtomicBool::new(false),
                 programas: Mutex::new(leer_programas(&h)),
+                pregunta: Mutex::new(None),
             });
             // Al prender el computador parte escondida: solo Ameth arriba y el ícono en la bandeja.
             let oculta = std::env::args().any(|a| a == "--oculta");
