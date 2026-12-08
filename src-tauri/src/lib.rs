@@ -749,7 +749,15 @@ struct Activa {
     microfono: bool,
     /// Si Felipe deja que se anote la actividad (casilla de la bandeja). La isla solo manda el nombre del programa.
     registrar: bool,
+    /// Juegos de la lista JUEGOS que están abiertos (aunque no estén adelante): para saber cuándo se abren y se cierran.
+    juegos: Vec<String>,
+    /// Espacio del disco principal en GB (0 = no se sabe).
+    disco_libre: f64,
+    disco_total: f64,
 }
+
+/// Juegos que Life OS sigue (recordatorio de diarios al abrir y «¿tiraste algo?» al cerrar).
+const JUEGOS: [&str; 3] = ["zenlesszonezero.exe", "starrail.exe", "genshinimpact.exe"];
 
 #[tauri::command]
 fn ventana_activa() -> Option<Activa> {
@@ -801,7 +809,19 @@ fn ventana_activa_so() -> Option<Activa> {
             && r.bottom >= mi.rcMonitor.bottom;
         let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
         let inactivo = if GetLastInputInfo(&mut li) != 0 { GetTickCount().wrapping_sub(li.dwTime) as u64 / 1000 } else { 0 };
-        Some(Activa { exe, titulo, completa, inactivo, monitor, camara: false, microfono: false, registrar: true })
+        Some(Activa {
+            exe,
+            titulo,
+            completa,
+            inactivo,
+            monitor,
+            camara: false,
+            microfono: false,
+            registrar: true,
+            juegos: Vec::new(),
+            disco_libre: 0.0,
+            disco_total: 0.0,
+        })
     }
 }
 
@@ -865,6 +885,111 @@ fn en_uso(_cual: &str) -> bool {
     false
 }
 
+/// Cuáles de los JUEGOS están abiertos ahora (mira la lista de procesos; solo los nombres).
+#[cfg(windows)]
+fn juegos_abiertos() -> Vec<String> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
+    };
+    let mut out = Vec::new();
+    // SAFETY: foto de la lista de procesos con una estructura propia del tamaño correcto; se cierra al final.
+    unsafe {
+        let foto = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if foto == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut hay = Process32FirstW(foto, &mut e) != 0;
+        while hay {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            let nombre = String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase();
+            if JUEGOS.contains(&nombre.as_str()) && !out.contains(&nombre) {
+                out.push(nombre);
+            }
+            hay = Process32NextW(foto, &mut e) != 0;
+        }
+        CloseHandle(foto);
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn juegos_abiertos() -> Vec<String> {
+    Vec::new()
+}
+
+/// Espacio libre y total del disco principal, en GB.
+#[cfg(windows)]
+fn disco() -> (f64, f64) {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let raiz: Vec<u16> = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).encode_utf16().chain("\\".encode_utf16()).chain(std::iter::once(0)).collect();
+    let (mut libre, mut total, mut _todo) = (0u64, 0u64, 0u64);
+    // SAFETY: solo lectura, con variables propias.
+    let ok = unsafe { GetDiskFreeSpaceExW(raiz.as_ptr(), &mut libre, &mut total, &mut _todo) } != 0;
+    if ok {
+        (libre as f64 / 1e9, total as f64 / 1e9)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+#[cfg(not(windows))]
+fn disco() -> (f64, f64) {
+    (0.0, 0.0)
+}
+
+/// «A dormir»: suspende el computador (Life OS ya apagó las luces y anotó la hora antes de pedirlo).
+#[tauri::command]
+fn suspender() {
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        suspender_so();
+    });
+}
+
+#[cfg(windows)]
+fn suspender_so() {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE, LUID},
+        Security::{
+            AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
+            TOKEN_PRIVILEGES, TOKEN_QUERY,
+        },
+        System::{
+            Power::SetSuspendState,
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+    };
+    // SAFETY: activa el permiso de apagar/suspender de este mismo programa (Windows lo pide) y suspende.
+    unsafe {
+        let mut token: HANDLE = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) != 0 {
+            let mut luid: LUID = std::mem::zeroed();
+            let nombre: Vec<u16> = "SeShutdownPrivilege".encode_utf16().chain(std::iter::once(0)).collect();
+            if LookupPrivilegeValueW(null(), nombre.as_ptr(), &mut luid) != 0 {
+                let tp = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
+                };
+                AdjustTokenPrivileges(token, 0, &tp, 0, null_mut(), null_mut());
+            }
+            CloseHandle(token);
+        }
+        SetSuspendState(0, 0, 0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn suspender_so() {
+    let _ = std::process::Command::new("pmset").arg("sleepnow").spawn();
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn suspender_so() {}
+
 /// En Mac todavía no: Ameth se guía solo por la hora.
 #[cfg(not(windows))]
 fn ventana_activa_so() -> Option<Activa> {
@@ -881,6 +1006,8 @@ fn vigilar_contexto(app: &AppHandle) {
         .unwrap_or_default();
     let mut vuelta: u32 = 0;
     let (mut camara, mut microfono) = (false, false);
+    let mut juegos: Vec<String> = Vec::new();
+    let (mut libre, mut total) = (0.0, 0.0);
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let Some(mut v) = ventana_activa_so() else { continue };
@@ -889,11 +1016,19 @@ fn vigilar_contexto(app: &AppHandle) {
             camara = en_uso("webcam");
             microfono = en_uso("microphone");
             app.state::<Estado>().llamada.store(camara || microfono, Ordering::SeqCst);
+            juegos = juegos_abiertos();
+        }
+        // El disco, cada ~10 minutos.
+        if vuelta % 400 == 0 {
+            (libre, total) = disco();
         }
         vuelta = vuelta.wrapping_add(1);
         v.camara = camara;
         v.microfono = microfono;
         v.registrar = app.state::<Estado>().ajustes.lock().unwrap().actividad;
+        v.juegos = juegos.clone();
+        v.disco_libre = libre;
+        v.disco_total = total;
         let exe = v.exe.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
         // El escritorio (explorer) y la propia app no cuentan como pantalla completa. Y solo esconde la isla si ese
         // programa está en el mismo monitor que ella (el juego en la pantalla principal no tapa la isla de la secundaria).
@@ -1088,6 +1223,12 @@ fn al_menu(app: &AppHandle, id: &str) {
             drop(a);
             guardar_ajustes(app);
         }
+        // La isla avisa a Life OS (apaga las luces y anota la hora) y después pide suspender.
+        "dormir" => {
+            if let Some(w) = app.get_webview_window("isla") {
+                let _ = w.eval("window.AmethADormir ? window.AmethADormir() : (window.__TAURI__ && window.__TAURI__.core.invoke('suspender'))");
+            }
+        }
         "actividad" => {
             let mut a = estado.ajustes.lock().unwrap();
             a.actividad = !a.actividad;
@@ -1172,6 +1313,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .checked(app.autolaunch().is_enabled().unwrap_or(false))
         .build(app)?;
     let centro = MenuItemBuilder::with_id("centro", "Volver a Ameth al centro").build(app)?;
+    let dormir = MenuItemBuilder::with_id("dormir", "A dormir (suspender y apagar las luces)").build(app)?;
 
     let recargar = MenuItemBuilder::with_id("recargar", "Recargar a Ameth y Life OS").build(app)?;
     let actualizar = MenuItemBuilder::with_id("actualizar", format!("Buscar actualización (v{})", env!("CARGO_PKG_VERSION")))
@@ -1190,6 +1332,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&piel)
         .item(&inicio)
         .separator()
+        .item(&dormir)
         .item(&recargar)
         .item(&actualizar)
         .item(&salir)
@@ -1242,7 +1385,8 @@ pub fn run() {
             companera_archivo,
             zona_companera,
             arrastrar_companera,
-            ventana_activa
+            ventana_activa,
+            suspender
         ])
         .setup(|app| {
             let h = app.handle().clone();

@@ -14,6 +14,7 @@ fn main() {
                 "zona_companera",
                 "arrastrar_companera",
                 "ventana_activa",
+                "suspender",
             ])),
     )
     .expect("no se pudo preparar la app");
