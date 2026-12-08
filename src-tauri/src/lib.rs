@@ -5,6 +5,7 @@
 //! teclado, el ícono en la bandeja y abrirse sola al prender el computador.
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::PathBuf,
     sync::{
@@ -61,6 +62,8 @@ struct Ajustes {
     piel_ameth: bool,
     /// Anotar en Life OS qué programa usas cada minuto (solo el nombre). Se pausa desde la bandeja.
     actividad: bool,
+    /// Dejar que Life OS y Ameth le den órdenes al PC (lista cerrada: modos, abrir, música, dormir…).
+    ordenes: bool,
 }
 
 impl Default for Ajustes {
@@ -78,6 +81,7 @@ impl Default for Ajustes {
             ancho_panel_ameth: 440,
             piel_ameth: true,
             actividad: true,
+            ordenes: true,
         }
     }
 }
@@ -95,6 +99,10 @@ struct Estado {
     completa: AtomicBool,
     /// La cámara o el micrófono están en uso (una llamada): los avisos no suenan.
     llamada: AtomicBool,
+    /// Modo cine: los avisos tampoco suenan.
+    cine: AtomicBool,
+    /// Programas que la app vio adelante: nombre del .exe → dónde está. Solo estos se pueden abrir con una orden.
+    programas: Mutex<BTreeMap<String, String>>,
 }
 
 /// Las casillas del menú de la bandeja, para mantenerlas al día.
@@ -105,6 +113,7 @@ struct Marcas {
     inicio: CheckMenuItem<Wry>,
     piel: CheckMenuItem<Wry>,
     actividad: CheckMenuItem<Wry>,
+    ordenes: CheckMenuItem<Wry>,
 }
 
 // ---------------------------------------------------------------- ajustes guardados
@@ -749,6 +758,8 @@ struct Activa {
     microfono: bool,
     /// Si Felipe deja que se anote la actividad (casilla de la bandeja). La isla solo manda el nombre del programa.
     registrar: bool,
+    /// Si Felipe deja que Life OS y Ameth le den órdenes al PC (casilla de la bandeja).
+    ordenes: bool,
     /// Juegos de la lista JUEGOS que están abiertos (aunque no estén adelante): para saber cuándo se abren y se cierran.
     juegos: Vec<String>,
     /// Espacio del disco principal en GB (0 = no se sabe).
@@ -818,6 +829,7 @@ fn ventana_activa_so() -> Option<Activa> {
             camara: false,
             microfono: false,
             registrar: true,
+            ordenes: true,
             juegos: Vec::new(),
             disco_libre: 0.0,
             disco_total: 0.0,
@@ -1025,7 +1037,12 @@ fn vigilar_contexto(app: &AppHandle) {
         vuelta = vuelta.wrapping_add(1);
         v.camara = camara;
         v.microfono = microfono;
-        v.registrar = app.state::<Estado>().ajustes.lock().unwrap().actividad;
+        {
+            let a = app.state::<Estado>().ajustes.lock().unwrap().clone();
+            v.registrar = a.actividad;
+            v.ordenes = a.ordenes;
+        }
+        aprender_programa(&app, &v.exe);
         v.juegos = juegos.clone();
         v.disco_libre = libre;
         v.disco_total = total;
@@ -1052,6 +1069,204 @@ fn vigilar_contexto(app: &AppHandle) {
             let _ = w.eval(&format!("window.AmethContexto&&window.AmethContexto({json})"));
         }
     });
+}
+
+// ---------------------------------------------------------------- órdenes de Life OS y Ameth (lista cerrada)
+//
+// Life OS deja la orden en una cola; la isla la ve y llama a `ejecutar`. Aquí solo hay acciones fijas: abrir un
+// programa que esta app ya vio en este PC (la ruta nunca viene del servidor), abrir páginas https de los dominios de
+// DOMINIOS en Opera, abrir Steam, música y volumen, bloquear, apagar con 1 minuto de aviso y suspender.
+
+/// Páginas que una orden puede abrir (modo trabajo, compartir en X…). Cualquier otra se rechaza.
+const DOMINIOS: [&str; 4] = ["imprental7.info", "hifururu.com", "x.com", "twitter.com"];
+
+fn ruta_programas(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join("programas.json"))
+}
+
+fn leer_programas(app: &AppHandle) -> BTreeMap<String, String> {
+    ruta_programas(app)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Anota dónde está un programa que tuviste adelante (solo en este PC). Así una orden puede abrirlo después.
+fn aprender_programa(app: &AppHandle, ruta: &str) {
+    let ruta = ruta.trim();
+    if ruta.is_empty() || !ruta.to_lowercase().ends_with(".exe") {
+        return;
+    }
+    let nombre = ruta.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    let estado = app.state::<Estado>();
+    let mut p = estado.programas.lock().unwrap();
+    if p.get(&nombre).map(|r| r == ruta).unwrap_or(false) || p.len() >= 400 {
+        return;
+    }
+    p.insert(nombre, ruta.to_string());
+    let copia = p.clone();
+    drop(p);
+    if let Some(f) = ruta_programas(app) {
+        if let Some(dir) = f.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let _ = fs::write(f, serde_json::to_string_pretty(&copia).unwrap_or_default());
+    }
+}
+
+/// Nombres de los programas que la app conoce (para que Life OS muestre cuáles se pueden abrir). Sin rutas.
+#[tauri::command]
+fn programas_conocidos(estado: tauri::State<Estado>) -> Vec<String> {
+    estado.programas.lock().unwrap().keys().cloned().collect()
+}
+
+fn opera(app: &AppHandle) -> Option<String> {
+    if let Some(r) = app.state::<Estado>().programas.lock().unwrap().get("opera.exe") {
+        return Some(r.clone());
+    }
+    let local = std::env::var("LOCALAPPDATA").ok()?;
+    let r = format!("{local}\\Programs\\Opera\\opera.exe");
+    std::path::Path::new(&r).exists().then_some(r)
+}
+
+fn url_permitida(u: &str) -> bool {
+    Url::parse(u)
+        .ok()
+        .filter(|x| x.scheme() == "https")
+        .and_then(|x| x.host_str().map(|h| h.to_lowercase()))
+        .map(|h| DOMINIOS.iter().any(|d| h == *d || h.ends_with(&format!(".{d}"))))
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn tecla_multimedia(vk: u8, veces: u32) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP};
+    for _ in 0..veces {
+        // SAFETY: simula apretar y soltar una tecla multimedia (como las del teclado).
+        unsafe {
+            keybd_event(vk, 0, 0, 0);
+            keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+}
+
+#[cfg(not(windows))]
+fn tecla_multimedia(_vk: u8, _veces: u32) {}
+
+#[cfg(windows)]
+fn bloquear_so() {
+    // SAFETY: bloquea la sesión, como Windows + L.
+    unsafe {
+        windows_sys::Win32::System::Shutdown::LockWorkStation();
+    }
+}
+
+#[cfg(not(windows))]
+fn bloquear_so() {
+    let _ = std::process::Command::new("pmset").arg("displaysleepnow").spawn();
+}
+
+#[cfg(windows)]
+fn apagar_so() {
+    let _ = std::process::Command::new("shutdown")
+        .args(["/s", "/t", "60", "/c", "Life OS: el PC se apaga en 1 minuto. Para cancelar escribe shutdown /a en Ejecutar (Windows + R)."])
+        .spawn();
+}
+
+#[cfg(not(windows))]
+fn apagar_so() {
+    let _ = std::process::Command::new("osascript").args(["-e", "tell app \"System Events\" to shut down"]).spawn();
+}
+
+/// Ejecuta una orden de la lista cerrada. `valor`: el programa (nombre del .exe) o las páginas (lista JSON).
+#[tauri::command]
+fn ejecutar(app: AppHandle, orden: String, valor: Option<String>) -> Result<String, String> {
+    if !app.state::<Estado>().ajustes.lock().unwrap().ordenes {
+        return Err("Las órdenes están desactivadas en la bandeja de la app.".into());
+    }
+    let valor = valor.unwrap_or_default();
+    match orden.as_str() {
+        "abrir" => {
+            let nombre = valor.to_lowercase();
+            let ruta = app.state::<Estado>().programas.lock().unwrap().get(&nombre).cloned();
+            let Some(ruta) = ruta else { return Err(format!("No conozco {nombre} en este PC (ábrelo una vez a mano).")) };
+            app.opener().open_path(ruta, None::<&str>).map_err(|e| e.to_string())?;
+            Ok(format!("Abrí {nombre}"))
+        }
+        "steam" => {
+            app.opener().open_url("steam://open/main", None::<&str>).map_err(|e| e.to_string())?;
+            Ok("Abrí Steam".into())
+        }
+        "paginas" => {
+            let urls: Vec<String> = serde_json::from_str(&valor).map_err(|_| "Lista de páginas inválida".to_string())?;
+            let urls: Vec<String> = urls.into_iter().filter(|u| url_permitida(u)).take(8).collect();
+            if urls.is_empty() {
+                return Err("Ninguna página permitida".into());
+            }
+            match opera(&app) {
+                Some(o) => {
+                    std::process::Command::new(o).args(&urls).spawn().map_err(|e| e.to_string())?;
+                }
+                None => {
+                    for u in &urls {
+                        let _ = app.opener().open_url(u, None::<&str>);
+                    }
+                }
+            }
+            Ok(format!("Abrí {} página(s)", urls.len()))
+        }
+        "musica" => {
+            tecla_multimedia(0xB3, 1);
+            Ok("Música: pausa / seguir".into())
+        }
+        "volumen_mas" => {
+            tecla_multimedia(0xAF, 5);
+            Ok("Volumen más alto".into())
+        }
+        "volumen_menos" => {
+            tecla_multimedia(0xAE, 5);
+            Ok("Volumen más bajo".into())
+        }
+        "silenciar" => {
+            tecla_multimedia(0xAD, 1);
+            Ok("Sonido silenciado / activado".into())
+        }
+        "bloquear" => {
+            bloquear_so();
+            Ok("Pantalla bloqueada".into())
+        }
+        "apagar" => {
+            apagar_so();
+            Ok("El PC se apaga en 1 minuto".into())
+        }
+        "suspender" => {
+            suspender();
+            Ok("Suspendiendo".into())
+        }
+        otra => Err(format!("Orden desconocida: {otra}")),
+    }
+}
+
+/// Modo cine: los avisos de la app no suenan mientras dure.
+#[tauri::command]
+fn modo_cine(estado: tauri::State<Estado>, si: bool) {
+    estado.cine.store(si, Ordering::SeqCst);
+}
+
+/// La isla se muestra un momento aunque haya un video en pantalla completa (para preguntar «¿Modo cine?»), y
+/// después vuelve a lo normal.
+#[tauri::command]
+fn isla_pregunta(app: AppHandle, ver: bool) {
+    if ver {
+        if let Some(w) = app.get_webview_window("isla") {
+            let _ = w.eval("window.ManeOculta = false;");
+            let _ = w.show();
+        }
+    } else {
+        let al_frente = ventana_principal(&app).map(|w| w.is_focused().unwrap_or(false)).unwrap_or(false);
+        poner_isla(&app, !al_frente);
+    }
 }
 
 // ---------------------------------------------------------------- lo que la página le pide a la app
@@ -1096,7 +1311,7 @@ async fn panel_ameth(app: AppHandle, accion: String, ancho: Option<u32>) -> serd
 fn avisar(app: AppHandle, estado: tauri::State<Estado>, titulo: String, texto: String, ruta: Option<String>) {
     let _ = ruta;
     // Silenciado desde la bandeja, o en una llamada (cámara o micrófono en uso): no suena ni aparece.
-    if estado.ajustes.lock().unwrap().silencio || estado.llamada.load(Ordering::SeqCst) {
+    if estado.ajustes.lock().unwrap().silencio || estado.llamada.load(Ordering::SeqCst) || estado.cine.load(Ordering::SeqCst) {
         return;
     }
     let aviso = app.notification().builder().title(titulo).body(texto);
@@ -1235,6 +1450,12 @@ fn al_menu(app: &AppHandle, id: &str) {
             drop(a);
             guardar_ajustes(app);
         }
+        "ordenes" => {
+            let mut a = estado.ajustes.lock().unwrap();
+            a.ordenes = !a.ordenes;
+            drop(a);
+            guardar_ajustes(app);
+        }
         "inicio" => {
             let al = app.autolaunch();
             if al.is_enabled().unwrap_or(false) {
@@ -1285,6 +1506,7 @@ fn marcar_menu(app: &AppHandle) {
         let _ = m.silencio.set_checked(a.silencio);
         let _ = m.piel.set_checked(a.piel_ameth);
         let _ = m.actividad.set_checked(a.actividad);
+        let _ = m.ordenes.set_checked(a.ordenes);
         for (i, c) in m.atajos.iter().enumerate() {
             let _ = c.set_checked(ATAJOS[i].0 == a.atajo);
         }
@@ -1300,6 +1522,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
     let isla = CheckMenuItemBuilder::with_id("isla", "Mostrar a Ameth arriba").checked(a.isla).build(app)?;
     let silencio = CheckMenuItemBuilder::with_id("silencio", "Silenciar avisos").checked(a.silencio).build(app)?;
     let actividad = CheckMenuItemBuilder::with_id("actividad", "Registrar actividad del PC").checked(a.actividad).build(app)?;
+    let ordenes = CheckMenuItemBuilder::with_id("ordenes", "Permitir órdenes desde Life OS y Ameth").checked(a.ordenes).build(app)?;
     let mut atajos = Vec::new();
     for (i, (tecla, nombre)) in ATAJOS.iter().enumerate() {
         atajos.push(CheckMenuItemBuilder::with_id(format!("atajo{i}"), *nombre).checked(a.atajo == *tecla).build(app)?);
@@ -1326,6 +1549,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&centro)
         .item(&silencio)
         .item(&actividad)
+        .item(&ordenes)
         .separator()
 
         .item(&sub)
@@ -1337,7 +1561,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&actualizar)
         .item(&salir)
         .build()?;
-    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio, piel, actividad });
+    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio, piel, actividad, ordenes });
 
     let mut bandeja = TrayIconBuilder::with_id("bandeja")
         .tooltip("Life OS")
@@ -1386,7 +1610,11 @@ pub fn run() {
             zona_companera,
             arrastrar_companera,
             ventana_activa,
-            suspender
+            suspender,
+            ejecutar,
+            programas_conocidos,
+            modo_cine,
+            isla_pregunta
         ])
         .setup(|app| {
             let h = app.handle().clone();
@@ -1399,6 +1627,8 @@ pub fn run() {
                 zona: Mutex::new((0.0, 0.0, 0.0, 0.0)),
                 completa: AtomicBool::new(false),
                 llamada: AtomicBool::new(false),
+                cine: AtomicBool::new(false),
+                programas: Mutex::new(leer_programas(&h)),
             });
             // Al prender el computador parte escondida: solo Ameth arriba y el ícono en la bandeja.
             let oculta = std::env::args().any(|a| a == "--oculta");

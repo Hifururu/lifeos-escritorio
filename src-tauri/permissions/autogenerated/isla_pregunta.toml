@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-isla-pregunta"
+description = "Enables the isla_pregunta command without any pre-configured scope."
+commands.allow = ["isla_pregunta"]
+
+[[permission]]
+identifier = "deny-isla-pregunta"
+description = "Denies the isla_pregunta command without any pre-configured scope."
+commands.deny = ["isla_pregunta"]

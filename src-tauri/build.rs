@@ -15,6 +15,10 @@ fn main() {
                 "arrastrar_companera",
                 "ventana_activa",
                 "suspender",
+                "ejecutar",
+                "programas_conocidos",
+                "modo_cine",
+                "isla_pregunta",
             ])),
     )
     .expect("no se pudo preparar la app");

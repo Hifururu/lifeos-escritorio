@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-modo-cine"
+description = "Enables the modo_cine command without any pre-configured scope."
+commands.allow = ["modo_cine"]
+
+[[permission]]
+identifier = "deny-modo-cine"
+description = "Denies the modo_cine command without any pre-configured scope."
+commands.deny = ["modo_cine"]

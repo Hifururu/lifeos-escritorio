@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ejecutar"
+description = "Enables the ejecutar command without any pre-configured scope."
+commands.allow = ["ejecutar"]
+
+[[permission]]
+identifier = "deny-ejecutar"
+description = "Denies the ejecutar command without any pre-configured scope."
+commands.deny = ["ejecutar"]
