@@ -304,7 +304,26 @@ fn poner_isla(app: &AppHandle, ver: bool) {
 }
 
 fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
+    let app2 = app.clone();
     let w = WebviewWindowBuilder::new(app, "isla", WebviewUrl::External(url("/mane/isla?modo=esfera")))
+        // La isla nunca se va a otra página: un enlace de Life OS se abre en la ventana principal (y uno de afuera, en
+        // el navegador). Así un aviso con enlace no la deja «pegada» mostrando otra página.
+        .on_navigation(move |u| {
+            if matches!(u.scheme(), "about" | "data" | "blob") || (es_de_life_os(u) && u.path().starts_with("/mane/isla")) {
+                return true;
+            }
+            if es_de_life_os(u) {
+                let ruta = match u.query() {
+                    Some(q) => format!("{}?{}", u.path(), q),
+                    None => u.path().to_string(),
+                };
+                let app3 = app2.clone();
+                tauri::async_runtime::spawn(async move { mostrar_principal(&app3, Some(ruta)) });
+            } else if matches!(u.scheme(), "http" | "https") {
+                let _ = app2.opener().open_url(u.as_str(), None::<&str>);
+            }
+            false
+        })
         .title("Ameth")
         .inner_size(110.0, 110.0)
         .transparent(true)
@@ -814,6 +833,11 @@ fn ventana_activa_so() -> Option<Activa> {
             }
             CloseHandle(p);
         }
+        // Juegos con antitrampas (ZZZ, Star Rail…) no dejan leer dónde están: al menos el nombre sale de la lista
+        // de procesos.
+        if exe.is_empty() && pid != 0 {
+            exe = nombre_por_pid(pid);
+        }
         let mut r: RECT = std::mem::zeroed();
         GetWindowRect(h, &mut r);
         let mut mi: MONITORINFO = std::mem::zeroed();
@@ -938,6 +962,36 @@ fn juegos_abiertos() -> Vec<String> {
 #[cfg(not(windows))]
 fn juegos_abiertos() -> Vec<String> {
     Vec::new()
+}
+
+/// Nombre del .exe de un proceso por su número (sin ruta), mirando la lista de procesos.
+#[cfg(windows)]
+fn nombre_por_pid(pid: u32) -> String {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
+    };
+    // SAFETY: igual que juegos_abiertos.
+    unsafe {
+        let foto = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if foto == INVALID_HANDLE_VALUE {
+            return String::new();
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut hay = Process32FirstW(foto, &mut e) != 0;
+        let mut out = String::new();
+        while hay {
+            if e.th32ProcessID == pid {
+                let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                out = String::from_utf16_lossy(&e.szExeFile[..n]);
+                break;
+            }
+            hay = Process32NextW(foto, &mut e) != 0;
+        }
+        CloseHandle(foto);
+        out
+    }
 }
 
 /// Espacio libre y total del disco principal, en GB.
@@ -1106,7 +1160,7 @@ fn leer_programas(app: &AppHandle) -> BTreeMap<String, String> {
 /// Anota dónde está un programa que tuviste adelante (solo en este PC). Así una orden puede abrirlo después.
 fn aprender_programa(app: &AppHandle, ruta: &str) {
     let ruta = ruta.trim();
-    if ruta.is_empty() || !ruta.to_lowercase().ends_with(".exe") {
+    if ruta.is_empty() || !ruta.to_lowercase().ends_with(".exe") || !(ruta.contains('\\') || ruta.contains('/')) {
         return;
     }
     let nombre = ruta.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
@@ -1201,10 +1255,23 @@ fn ejecutar(app: AppHandle, orden: String, valor: Option<String>) -> Result<Stri
     match orden.as_str() {
         "abrir" => {
             let nombre = valor.to_lowercase();
-            let ruta = app.state::<Estado>().programas.lock().unwrap().get(&nombre).cloned();
-            let Some(ruta) = ruta else { return Err(format!("No conozco {nombre} en este PC (ábrelo una vez a mano).")) };
-            app.opener().open_path(ruta, None::<&str>).map_err(|e| e.to_string())?;
-            Ok(format!("Abrí {nombre}"))
+            let estado = app.state::<Estado>();
+            let (ruta, hoyo) = {
+                let p = estado.programas.lock().unwrap();
+                (p.get(&nombre).cloned(), p.get("hyp.exe").cloned())
+            };
+            match (ruta, hoyo) {
+                (Some(r), _) => {
+                    app.opener().open_path(r, None::<&str>).map_err(|e| e.to_string())?;
+                    Ok(format!("Abrí {nombre}"))
+                }
+                // Los juegos de HoYoverse no dejan ver dónde están instalados: se abre su launcher.
+                (None, Some(h)) if JUEGOS.contains(&nombre.as_str()) => {
+                    app.opener().open_path(h, None::<&str>).map_err(|e| e.to_string())?;
+                    Ok("Abrí HoYoPlay (el juego no deja ver dónde está instalado: toca Jugar)".into())
+                }
+                _ => Err(format!("No conozco {nombre} en este PC (ábrelo una vez a mano).")),
+            }
         }
         "steam" => {
             app.opener().open_url("steam://open/main", None::<&str>).map_err(|e| e.to_string())?;
