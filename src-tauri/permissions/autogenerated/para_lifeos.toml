@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-para-lifeos"
+description = "Enables the para_lifeos command without any pre-configured scope."
+commands.allow = ["para_lifeos"]
+
+[[permission]]
+identifier = "deny-para-lifeos"
+description = "Denies the para_lifeos command without any pre-configured scope."
+commands.deny = ["para_lifeos"]

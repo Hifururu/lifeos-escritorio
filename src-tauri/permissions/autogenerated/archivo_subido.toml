@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-archivo-subido"
+description = "Enables the archivo_subido command without any pre-configured scope."
+commands.allow = ["archivo_subido"]
+
+[[permission]]
+identifier = "deny-archivo-subido"
+description = "Denies the archivo_subido command without any pre-configured scope."
+commands.deny = ["archivo_subido"]

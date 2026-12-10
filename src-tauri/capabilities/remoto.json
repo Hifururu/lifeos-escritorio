@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "remoto",
-  "description": "Life OS (vida.hifururu.com) puede pedirle cosas a la app: avisos, abrir la ventana (y la de Ameth), acomodar la isla, suspender el PC («A dormir») y las órdenes de la lista cerrada (modos, abrir programas que la app ya vio, música, bloquear, apagar).",
+  "description": "Life OS (vida.hifururu.com) puede pedirle cosas a la app: avisos, abrir la ventana (y la de Ameth), acomodar la isla, suspender el PC («A dormir») y las órdenes de la lista cerrada (modos, abrir programas que la app ya vio, música, bloquear, apagar) y los archivos (ordenar Descargas, la carpeta «Para Life OS», soltar en la isla, buscar por nombre).",
   "windows": [
     "principal",
     "isla"
@@ -24,6 +24,10 @@
     "allow-ejecutar",
     "allow-programas-conocidos",
     "allow-modo-cine",
-    "allow-isla-pregunta"
+    "allow-isla-pregunta",
+    "allow-ordenar-descargas",
+    "allow-para-lifeos",
+    "allow-leer-archivo",
+    "allow-archivo-subido"
   ]
 }

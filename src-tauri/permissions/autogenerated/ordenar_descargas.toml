@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ordenar-descargas"
+description = "Enables the ordenar_descargas command without any pre-configured scope."
+commands.allow = ["ordenar_descargas"]
+
+[[permission]]
+identifier = "deny-ordenar-descargas"
+description = "Denies the ordenar_descargas command without any pre-configured scope."
+commands.deny = ["ordenar_descargas"]

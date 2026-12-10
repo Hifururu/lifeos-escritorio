@@ -4,6 +4,8 @@
 //! navegador no puede: la isla de Ameth siempre visible arriba al centro, avisos del sistema con sonido, un atajo de
 //! teclado, el ícono en la bandeja y abrirse sola al prender el computador.
 
+mod archivos;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -64,6 +66,10 @@ struct Ajustes {
     actividad: bool,
     /// Dejar que Life OS y Ameth le den órdenes al PC (lista cerrada: modos, abrir, música, dormir…).
     ordenes: bool,
+    /// Ordenar Descargas sola una vez al día (etapa 4). Se pausa desde la bandeja.
+    ordenar: bool,
+    /// Último día (AAAA-MM-DD del PC) en que se ordenó Descargas.
+    ordenado: Option<String>,
 }
 
 impl Default for Ajustes {
@@ -82,6 +88,8 @@ impl Default for Ajustes {
             piel_ameth: true,
             actividad: true,
             ordenes: true,
+            ordenar: true,
+            ordenado: None,
         }
     }
 }
@@ -106,6 +114,10 @@ struct Estado {
     /// Mientras la isla pregunta algo («¿Modo cine?»), se pone arriba al centro de ESE monitor (centro y borde de
     /// arriba, en píxeles), aunque normalmente viva en otro.
     pregunta: Mutex<Option<(i32, i32)>>,
+    /// Archivos que soltaste sobre la isla (solo esos se pueden leer para mandarlos al AirDrop).
+    soltados: Mutex<Vec<PathBuf>>,
+    /// Resultados de la última búsqueda de archivos (solo esos se pueden abrir con una orden).
+    encontrados: Mutex<Vec<PathBuf>>,
 }
 
 /// Las casillas del menú de la bandeja, para mantenerlas al día.
@@ -117,6 +129,7 @@ struct Marcas {
     piel: CheckMenuItem<Wry>,
     actividad: CheckMenuItem<Wry>,
     ordenes: CheckMenuItem<Wry>,
+    ordenar: CheckMenuItem<Wry>,
 }
 
 // ---------------------------------------------------------------- ajustes guardados
@@ -338,10 +351,23 @@ fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         .build()?;
     centrar_isla(&w, 110.0);
     let w2 = w.clone();
-    w.on_window_event(move |ev| {
-        if let WindowEvent::Moved(pos) = ev {
-            recordar_isla(&w2, *pos);
+    let app3 = app.clone();
+    w.on_window_event(move |ev| match ev {
+        WindowEvent::Moved(pos) => recordar_isla(&w2, *pos),
+        // Soltar archivos sobre Ameth: la isla los manda al AirDrop de Life OS (etapa 4).
+        WindowEvent::DragDrop(tauri::DragDropEvent::Enter { .. }) => {
+            let _ = w2.eval("window.AmethSoltando && window.AmethSoltando(true)");
         }
+        WindowEvent::DragDrop(tauri::DragDropEvent::Leave) => {
+            let _ = w2.eval("window.AmethSoltando && window.AmethSoltando(false)");
+        }
+        WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+            let l = archivos::soltar(&app3, paths);
+            if let Ok(json) = serde_json::to_string(&l) {
+                let _ = w2.eval(&format!("window.AmethSoltando && window.AmethSoltando(false); window.AmethSoltar && window.AmethSoltar({json})"));
+            }
+        }
+        _ => {}
     });
     Ok(())
 }
@@ -1323,6 +1349,11 @@ fn ejecutar(app: AppHandle, orden: String, valor: Option<String>) -> Result<Stri
             suspender();
             Ok("Suspendiendo".into())
         }
+        // Etapa 4: archivos (solo mueve de vuelta lo que la app movió, busca por nombre y abre lo encontrado).
+        "deshacer_archivo" => archivos::deshacer(&app, &valor),
+        "buscar_archivos" => archivos::buscar(&app, &valor),
+        "abrir_archivo" => archivos::abrir(&app, &valor, false),
+        "carpeta_archivo" => archivos::abrir(&app, &valor, true),
         otra => Err(format!("Orden desconocida: {otra}")),
     }
 }
@@ -1543,6 +1574,12 @@ fn al_menu(app: &AppHandle, id: &str) {
             drop(a);
             guardar_ajustes(app);
         }
+        "ordenar" => {
+            let mut a = estado.ajustes.lock().unwrap();
+            a.ordenar = !a.ordenar;
+            drop(a);
+            guardar_ajustes(app);
+        }
         "inicio" => {
             let al = app.autolaunch();
             if al.is_enabled().unwrap_or(false) {
@@ -1594,6 +1631,7 @@ fn marcar_menu(app: &AppHandle) {
         let _ = m.piel.set_checked(a.piel_ameth);
         let _ = m.actividad.set_checked(a.actividad);
         let _ = m.ordenes.set_checked(a.ordenes);
+        let _ = m.ordenar.set_checked(a.ordenar);
         for (i, c) in m.atajos.iter().enumerate() {
             let _ = c.set_checked(ATAJOS[i].0 == a.atajo);
         }
@@ -1610,6 +1648,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
     let silencio = CheckMenuItemBuilder::with_id("silencio", "Silenciar avisos").checked(a.silencio).build(app)?;
     let actividad = CheckMenuItemBuilder::with_id("actividad", "Registrar actividad del PC").checked(a.actividad).build(app)?;
     let ordenes = CheckMenuItemBuilder::with_id("ordenes", "Permitir órdenes desde Life OS y Ameth").checked(a.ordenes).build(app)?;
+    let ordenar = CheckMenuItemBuilder::with_id("ordenar", "Ordenar Descargas cada día").checked(a.ordenar).build(app)?;
     let mut atajos = Vec::new();
     for (i, (tecla, nombre)) in ATAJOS.iter().enumerate() {
         atajos.push(CheckMenuItemBuilder::with_id(format!("atajo{i}"), *nombre).checked(a.atajo == *tecla).build(app)?);
@@ -1637,6 +1676,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&silencio)
         .item(&actividad)
         .item(&ordenes)
+        .item(&ordenar)
         .separator()
 
         .item(&sub)
@@ -1648,7 +1688,7 @@ fn crear_bandeja(app: &AppHandle) -> tauri::Result<()> {
         .item(&actualizar)
         .item(&salir)
         .build()?;
-    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio, piel, actividad, ordenes });
+    *app.state::<Estado>().menu.lock().unwrap() = Some(Marcas { isla, silencio, atajos, inicio, piel, actividad, ordenes, ordenar });
 
     let mut bandeja = TrayIconBuilder::with_id("bandeja")
         .tooltip("Life OS")
@@ -1701,7 +1741,11 @@ pub fn run() {
             ejecutar,
             programas_conocidos,
             modo_cine,
-            isla_pregunta
+            isla_pregunta,
+            archivos::ordenar_descargas,
+            archivos::para_lifeos,
+            archivos::leer_archivo,
+            archivos::archivo_subido
         ])
         .setup(|app| {
             let h = app.handle().clone();
@@ -1717,6 +1761,8 @@ pub fn run() {
                 cine: AtomicBool::new(false),
                 programas: Mutex::new(leer_programas(&h)),
                 pregunta: Mutex::new(None),
+                soltados: Mutex::new(Vec::new()),
+                encontrados: Mutex::new(Vec::new()),
             });
             // Al prender el computador parte escondida: solo Ameth arriba y el ícono en la bandeja.
             let oculta = std::env::args().any(|a| a == "--oculta");

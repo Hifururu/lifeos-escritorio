@@ -19,6 +19,10 @@ fn main() {
                 "programas_conocidos",
                 "modo_cine",
                 "isla_pregunta",
+                "ordenar_descargas",
+                "para_lifeos",
+                "leer_archivo",
+                "archivo_subido",
             ])),
     )
     .expect("no se pudo preparar la app");
