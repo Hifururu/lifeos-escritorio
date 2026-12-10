@@ -1439,6 +1439,31 @@ fn avisar(app: AppHandle, estado: tauri::State<Estado>, titulo: String, texto: S
     let _ = aviso.show();
 }
 
+/// El sonido de los globos de aviso de la isla (el de avisos del sistema). Suena justo cuando aparece el globo.
+/// Callado si está «Silenciar avisos», en una llamada o en modo cine.
+#[tauri::command]
+fn sonar(estado: tauri::State<Estado>) {
+    if estado.ajustes.lock().unwrap().silencio || estado.llamada.load(Ordering::SeqCst) || estado.cine.load(Ordering::SeqCst) {
+        return;
+    }
+    sonar_so();
+}
+
+#[cfg(windows)]
+fn sonar_so() {
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+    let nombre: Vec<u16> = "SystemNotification".encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: el nombre termina en 0 y SND_ASYNC no bloquea; Windows copia lo que necesita.
+    unsafe {
+        PlaySoundW(nombre.as_ptr(), std::ptr::null_mut(), SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+    }
+}
+
+#[cfg(not(windows))]
+fn sonar_so() {
+    let _ = std::process::Command::new("afplay").arg("/System/Library/Sounds/Glass.aiff").spawn();
+}
+
 /// Mantener apretada la esfera y moverla: la ventana se arrastra con el mouse (a cualquier monitor).
 #[tauri::command]
 fn arrastrar_isla(app: AppHandle) {
@@ -1745,7 +1770,8 @@ pub fn run() {
             archivos::ordenar_descargas,
             archivos::para_lifeos,
             archivos::leer_archivo,
-            archivos::archivo_subido
+            archivos::archivo_subido,
+            sonar
         ])
         .setup(|app| {
             let h = app.handle().clone();

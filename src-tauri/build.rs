@@ -23,6 +23,7 @@ fn main() {
                 "para_lifeos",
                 "leer_archivo",
                 "archivo_subido",
+                "sonar",
             ])),
     )
     .expect("no se pudo preparar la app");

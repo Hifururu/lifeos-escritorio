@@ -28,6 +28,7 @@
     "allow-ordenar-descargas",
     "allow-para-lifeos",
     "allow-leer-archivo",
-    "allow-archivo-subido"
+    "allow-archivo-subido",
+    "allow-sonar"
   ]
 }
