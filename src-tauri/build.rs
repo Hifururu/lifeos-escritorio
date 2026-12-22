@@ -24,6 +24,7 @@ fn main() {
                 "leer_archivo",
                 "archivo_subido",
                 "sonar",
+                "abiertos",
             ])),
     )
     .expect("no se pudo preparar la app");

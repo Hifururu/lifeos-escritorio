@@ -956,8 +956,22 @@ fn en_uso(_cual: &str) -> bool {
 }
 
 /// Cuáles de los JUEGOS están abiertos ahora (mira la lista de procesos; solo los nombres).
-#[cfg(windows)]
 fn juegos_abiertos() -> Vec<String> {
+    let l: Vec<String> = JUEGOS.iter().map(|j| j.to_string()).collect();
+    procesos_abiertos(&l)
+}
+
+/// Para el modo juego de las luces: cuáles de estos programas siguen abiertos (aunque estén minimizados o atrás).
+/// Así el modo termina al CERRAR el juego, no al dejarlo en segundo plano.
+#[tauri::command]
+fn abiertos(nombres: Vec<String>) -> Vec<String> {
+    let l: Vec<String> = nombres.iter().take(20).map(|n| n.to_lowercase()).collect();
+    procesos_abiertos(&l)
+}
+
+/// Cuáles de estos nombres de .exe están en la lista de procesos (solo los nombres).
+#[cfg(windows)]
+fn procesos_abiertos(buscados: &[String]) -> Vec<String> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
         System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
@@ -975,7 +989,7 @@ fn juegos_abiertos() -> Vec<String> {
         while hay {
             let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
             let nombre = String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase();
-            if JUEGOS.contains(&nombre.as_str()) && !out.contains(&nombre) {
+            if buscados.contains(&nombre) && !out.contains(&nombre) {
                 out.push(nombre);
             }
             hay = Process32NextW(foto, &mut e) != 0;
@@ -986,7 +1000,7 @@ fn juegos_abiertos() -> Vec<String> {
 }
 
 #[cfg(not(windows))]
-fn juegos_abiertos() -> Vec<String> {
+fn procesos_abiertos(_buscados: &[String]) -> Vec<String> {
     Vec::new()
 }
 
@@ -1767,6 +1781,7 @@ pub fn run() {
             programas_conocidos,
             modo_cine,
             isla_pregunta,
+            abiertos,
             archivos::ordenar_descargas,
             archivos::para_lifeos,
             archivos::leer_archivo,

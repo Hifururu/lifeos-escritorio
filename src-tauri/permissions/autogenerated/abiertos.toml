@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-abiertos"
+description = "Enables the abiertos command without any pre-configured scope."
+commands.allow = ["abiertos"]
+
+[[permission]]
+identifier = "deny-abiertos"
+description = "Denies the abiertos command without any pre-configured scope."
+commands.deny = ["abiertos"]
