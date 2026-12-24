@@ -25,6 +25,9 @@ fn main() {
                 "archivo_subido",
                 "sonar",
                 "abiertos",
+                "companera_categorias",
+                "companera_globo",
+                "companera_estado",
             ])),
     )
     .expect("no se pudo preparar la app");

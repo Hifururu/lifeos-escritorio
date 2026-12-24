@@ -7,12 +7,19 @@
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
   canvas { display: block; width: 100%; height: 100%; transition: opacity .4s ease; cursor: grab; }
   canvas.oculta { opacity: 0; }
+  #globo { position: fixed; left: 50%; top: 4px; transform: translate(-50%, 6px); max-width: calc(100% - 16px); box-sizing: border-box;
+           font: 600 12.5px/1.35 system-ui, sans-serif; color: #f3eaff; background: rgba(30, 16, 52, .92);
+           border: 1px solid rgba(0, 229, 255, .55); border-radius: 12px; padding: 7px 10px; opacity: 0; pointer-events: none;
+           transition: opacity .25s ease, transform .25s cubic-bezier(.23, 1, .32, 1); }
+  #globo.ver { opacity: 1; transform: translate(-50%, 0); }
+  @media (prefers-reduced-motion: reduce) { #globo { transition: none; } }
   #nota { position: fixed; inset: auto 6px 6px 6px; font: 12px/1.35 system-ui, sans-serif; color: #f3eaff;
           background: rgba(30, 16, 52, .88); border-radius: 8px; padding: 6px 8px; display: none; }
 </style>
 </head>
 <body>
 <canvas id="lienzo"></canvas>
+<div id="globo" role="status" aria-live="polite"></div>
 <div id="nota"></div>
 <script>
 "use strict";
@@ -27,13 +34,25 @@ const MODOS = {
   reposo:  { base: "_idle",       extras: ["_standBy", "_smile", "_noWeapon_idle", "_dear_smile"], cada: [14, 28] },
   trabajo: { base: "_mana_idle",  extras: ["_smile", "_standBy"],                                  cada: [25, 45], entrada: "_smile" },
   juego:   { base: "_standBy",    extras: ["_skill0", "_skill1", "_skill2", "_attack"],            cada: [10, 20], entrada: "_joy_short" },
+  dibujo:  { base: "_idle",       extras: ["_dear_smile", "_smile"],                               cada: [30, 50], entrada: "_dear_smile" },
 };
+// Las categorías de Actividad (Life OS → Actividad → Categorías) mandan: lo que marques como juego, trabajo o dibujo.
+// «navegador», «ocio» y «otro» son reposo. Si Life OS todavía no las mandó, se usan las REGLAS de abajo.
+const DE_CATEGORIA = { trabajo: "trabajo", juego: "juego", dibujo: "dibujo" };
+let categorias = {};
 // Qué programa activa qué modo: por nombre del programa (.exe) o por el título de la ventana.
 const REGLAS = [
   { modo: "juego",   exe: ["zenlesszonezero.exe", "starrail.exe"] },
   { modo: "trabajo", exe: ["claude.exe", "code.exe"], titulo: [/claude/i, /visual studio code/i] },
 ];
 const REACCION_CLIC = "_joy_short";
+// Frases al tocarla (si Life OS no le contó nada nuevo).
+const FRASES_CLIC = {
+  reposo: ["¿Hacemos algo?", "Aquí estoy ✨", "¿Un ratito de japonés?"],
+  trabajo: ["¡Tú puedes!", "Un paso a la vez.", "Te acompaño mientras trabajas."],
+  juego: ["¡Vamos, vamos!", "¿Salió algo bueno?", "Suerte en los tiros ✨"],
+  dibujo: ["¡Qué lindo te está quedando!", "Me gusta mirarte dibujar.", "Respira y suelta el trazo."],
+};
 
 // ---------------------------------------------------------------- acceso a la app (o a una prueba fuera de ella)
 const T = window.__TAURI__;
@@ -141,8 +160,9 @@ const existe = n => !!real(n);
 const azar = l => l[Math.floor(Math.random() * l.length)];
 const programar = () => { const [a, b] = MODOS[modo].cada; proximoExtra = performance.now() / 1000 + a + Math.random() * (b - a); };
 
+const base = m => real(m.base) || real(MODOS.reposo.base);
 function volverABase(demora = 0) {
-  estado.addAnimation(0, real(MODOS[modo].base), true, demora);
+  estado.addAnimation(0, base(MODOS[modo]), true, demora);
 }
 function hacerUna(nombre) {
   if (!existe(nombre)) return;
@@ -159,7 +179,7 @@ function cambiarModo(nuevo) {
   modo = nuevo;
   const m = MODOS[modo];
   if (m.entrada && existe(m.entrada)) hacerUna(m.entrada);
-  else { estado.setAnimation(0, real(m.base), true); programar(); }
+  else { estado.setAnimation(0, base(m), true); programar(); }
 }
 
 // ---------------------------------------------------------------- qué estás haciendo
@@ -167,21 +187,50 @@ function modoPara(v) {
   if (!v) return null;
   const exe = (v.exe || "").toLowerCase().split(/[\\/]/).pop();
   if (exe === "life os.exe" || exe === "lifeos.exe") return null; // tocar a la compañera no cambia el modo
+  if (Object.keys(categorias).length) return DE_CATEGORIA[categorias[exe]] || "reposo";
   for (const r of REGLAS) {
     if (r.exe?.includes(exe)) return r.modo;
     if (r.titulo?.some(t => t.test(v.titulo || ""))) return r.modo;
   }
   return "reposo";
 }
+// ---------------------------------------------------------------- globo: lo que pasa en Life OS
+const globo = document.getElementById("globo");
+let globoVisto = null, globoHasta = 0;
+function decir(t, ms = 5200) {
+  if (!t || oculta) return;
+  globo.textContent = t;
+  globo.classList.add("ver");
+  globoHasta = performance.now() + ms;
+  setTimeout(() => { if (performance.now() >= globoHasta - 50) globo.classList.remove("ver"); }, ms);
+}
+let enLlamada = false;
+async function revisarLifeOS() {
+  try {
+    const e = await invocar("companera_estado");
+    if (!e) return;
+    categorias = e.categorias || {};
+    enLlamada = !!e.llamada;
+    const g = e.globo || {};
+    if (globoVisto === null) globoVisto = g.id;          // lo de antes de abrir la compañera no se repite
+    else if (g.id && g.id !== globoVisto) {
+      globoVisto = g.id;
+      decir(g.texto);
+      if (/habito|logro|meta|racha/.test(g.tipo || "")) hacerUna("_joy_short");
+    }
+  } catch (_) {}
+}
 async function revisar() {
+  await revisarLifeOS();
   try {
     const v = await invocar("ventana_activa");
     const m = modoPara(v);
-    if (m) {
-      cambiarModo(m);
-      // Jugando en pantalla completa se esconde (y deja pasar los clics) para no tapar el juego.
-      const esconder = m === "juego" && !!v.completa;
-      if (esconder !== oculta) { oculta = esconder; lienzo.classList.toggle("oculta", oculta); }
+    if (m) cambiarModo(m);
+    // Se esconde (y deja pasar los clics) jugando en pantalla completa y durante una llamada (cámara o micrófono).
+    const esconder = (m === "juego" && !!v?.completa) || enLlamada || !!(v && (v.camara || v.microfono));
+    if (esconder !== oculta) {
+      oculta = esconder; lienzo.classList.toggle("oculta", oculta);
+      if (oculta) globo.classList.remove("ver");
     }
   } catch (_) {}
   informarZona();
@@ -193,7 +242,12 @@ lienzo.addEventListener("pointerdown", e => { if (e.button === 0) inicio = [e.sc
 lienzo.addEventListener("pointermove", e => {
   if (inicio && Math.hypot(e.screenX - inicio[0], e.screenY - inicio[1]) > 4) { inicio = null; invocar("arrastrar_companera"); }
 });
-lienzo.addEventListener("pointerup", () => { if (inicio) { inicio = null; hacerUna(REACCION_CLIC); } });
+lienzo.addEventListener("pointerup", () => {
+  if (!inicio) return;
+  inicio = null;
+  hacerUna(REACCION_CLIC);
+  decir(azar(FRASES_CLIC[modo] || FRASES_CLIC.reposo), 3400);
+});
 lienzo.addEventListener("dblclick", () => invocar("abrir_principal", { ruta: null }));
 lienzo.addEventListener("contextmenu", e => e.preventDefault());
 
@@ -213,7 +267,7 @@ lienzo.addEventListener("contextmenu", e => e.preventDefault());
     const mezclas = new spine.AnimationStateData(datos);
     mezclas.defaultMix = 0.3; // los cambios entre animaciones se funden en 0,3 s
     estado = new spine.AnimationState(mezclas);
-    estado.setAnimation(0, real(MODOS.reposo.base), true);
+    estado.setAnimation(0, base(MODOS.reposo), true);
     encuadrar();
     programar();
     addEventListener("resize", () => { ajustarLienzo(); encuadrar(); });

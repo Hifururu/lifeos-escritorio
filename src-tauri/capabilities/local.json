@@ -11,6 +11,7 @@
     "allow-zona-companera",
     "allow-arrastrar-companera",
     "allow-ventana-activa",
-    "allow-abrir-principal"
+    "allow-abrir-principal",
+    "allow-companera-estado"
   ]
 }

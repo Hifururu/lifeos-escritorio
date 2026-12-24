@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-companera-categorias"
+description = "Enables the companera_categorias command without any pre-configured scope."
+commands.allow = ["companera_categorias"]
+
+[[permission]]
+identifier = "deny-companera-categorias"
+description = "Denies the companera_categorias command without any pre-configured scope."
+commands.deny = ["companera_categorias"]

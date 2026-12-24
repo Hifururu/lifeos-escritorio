@@ -70,6 +70,11 @@ struct Ajustes {
     ordenar: bool,
     /// Último día (AAAA-MM-DD del PC) en que se ordenó Descargas.
     ordenado: Option<String>,
+    /// Dónde dejaste la ventana de Life OS (esquina, tamaño en píxeles) y si estaba maximizada.
+    ventana_principal: Option<(i32, i32, u32, u32)>,
+    maximizada: bool,
+    /// La última página de Life OS que tenías abierta (se abre ahí al volver).
+    ultima_pagina: Option<String>,
 }
 
 impl Default for Ajustes {
@@ -90,6 +95,9 @@ impl Default for Ajustes {
             ordenes: true,
             ordenar: true,
             ordenado: None,
+            ventana_principal: None,
+            maximizada: false,
+            ultima_pagina: None,
         }
     }
 }
@@ -118,6 +126,10 @@ struct Estado {
     soltados: Mutex<Vec<PathBuf>>,
     /// Resultados de la última búsqueda de archivos (solo esos se pueden abrir con una orden).
     encontrados: Mutex<Vec<PathBuf>>,
+    /// Para la compañera: las categorías de Actividad (programa .exe → trabajo, juego, dibujo…) que manda Life OS.
+    categorias: Mutex<BTreeMap<String, String>>,
+    /// Lo último que pasó en Life OS (la frase de Ameth), para que la compañera lo diga en un globo: número, texto, tipo.
+    globo: Mutex<(u64, String, String)>,
 }
 
 /// Las casillas del menú de la bandeja, para mantenerlas al día.
@@ -212,16 +224,114 @@ fn alternar_principal(app: &AppHandle) {
     }
 }
 
+/// La ventana guardada, solo si todavía cae dentro de algún monitor (si desconectaste uno, vuelve al centro).
+fn lugar_principal(app: &AppHandle) -> Option<(i32, i32, u32, u32)> {
+    let (x, y, ancho, alto) = app.state::<Estado>().ajustes.lock().unwrap().ventana_principal?;
+    let monitores = app.available_monitors().ok()?;
+    let dentro = monitores.iter().any(|m| {
+        let (p, t) = (m.position(), m.size());
+        x + 80 > p.x && x < p.x + t.width as i32 - 80 && y >= p.y - 10 && y < p.y + t.height as i32 - 80
+    });
+    (dentro && ancho >= 420 && alto >= 400).then_some((x, y, ancho, alto))
+}
+
+/// Anota dónde quedó la ventana (en memoria; se escribe al esconderla o al irte a otro programa).
+fn anotar_lugar_principal(w: &tauri::Window) {
+    let app = w.app_handle();
+    let maxi = w.is_maximized().unwrap_or(false);
+    let estado = app.state::<Estado>();
+    let mut a = estado.ajustes.lock().unwrap();
+    a.maximizada = maxi;
+    if maxi || w.is_minimized().unwrap_or(false) {
+        return;
+    }
+    if let (Ok(p), Ok(t)) = (w.outer_position(), w.inner_size()) {
+        a.ventana_principal = Some((p.x, p.y, t.width, t.height));
+    }
+}
+
+/// Página de inicio al abrir la app: la última que tenías (si es de Life OS y no es la de entrar).
+fn pagina_inicial(app: &AppHandle) -> String {
+    app.state::<Estado>()
+        .ajustes
+        .lock()
+        .unwrap()
+        .ultima_pagina
+        .clone()
+        .filter(|r| r.starts_with('/') && !r.starts_with("//") && !r.starts_with("/login") && !r.starts_with("/mane"))
+        .unwrap_or_else(|| "/".into())
+}
+
+/// Ctrl+J (⌘J en Mac) abre o cierra el panel de Ameth mientras la ventana de Life OS está al frente.
+const ATAJO_PANEL: &str = "CommandOrControl+J";
+
+fn atajo_panel(app: &AppHandle, activo: bool) {
+    let gs = app.global_shortcut();
+    if activo {
+        let _ = gs.register(ATAJO_PANEL);
+    } else {
+        let _ = gs.unregister(ATAJO_PANEL);
+    }
+}
+
+fn alternar_panel(app: &AppHandle) {
+    if PANEL_ABIERTO.load(Ordering::SeqCst) {
+        cerrar_panel(app);
+    } else {
+        mostrar_panel(app, None);
+    }
+}
+
+/// Botones laterales del mouse (atrás / adelante) y Alt+← / Alt+→ en Life OS, como en un navegador.
+const NAVEGAR_JS: &str = r#"(function () {
+  if (window.__lifeosNavegar) return; window.__lifeosNavegar = true;
+  addEventListener('mouseup', function (e) {
+    if (e.button === 3) { e.preventDefault(); history.back(); }
+    else if (e.button === 4) { e.preventDefault(); history.forward(); }
+  }, true);
+  addEventListener('keydown', function (e) {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.key === 'ArrowLeft') { e.preventDefault(); history.back(); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); history.forward(); }
+  }, true);
+})();"#;
+
 fn crear_principal(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let app2 = app.clone();
-    let w = tauri::window::WindowBuilder::new(app, "principal")
+    let lugar = lugar_principal(app);
+    let mut b = tauri::window::WindowBuilder::new(app, "principal")
         .title("Life OS")
         .inner_size(1280.0, 860.0)
         .min_inner_size(420.0, 520.0)
-        .visible(visible)
-        .build()?;
-    let pagina = tauri::webview::WebviewBuilder::new("principal", WebviewUrl::External(url("/")))
+        .visible(visible);
+    if lugar.is_none() {
+        b = b.center();
+    }
+    let w = b.build()?;
+    if let Some((x, y, ancho, alto)) = lugar {
+        let _ = w.set_size(tauri::PhysicalSize::new(ancho, alto));
+        let _ = w.set_position(PhysicalPosition::new(x, y));
+    }
+    if app.state::<Estado>().ajustes.lock().unwrap().maximizada {
+        let _ = w.maximize();
+    }
+    let app4 = app.clone();
+    let pagina = tauri::webview::WebviewBuilder::new("principal", WebviewUrl::External(url(&pagina_inicial(app))))
         .user_agent(&agente())
+        .initialization_script(NAVEGAR_JS)
+        // Anota la página en que vas, para abrir ahí la próxima vez.
+        .on_page_load(move |_w, carga| {
+            if carga.event() != tauri::webview::PageLoadEvent::Finished || !es_de_life_os(carga.url()) {
+                return;
+            }
+            let mut ruta = carga.url().path().to_string();
+            if let Some(q) = carga.url().query() {
+                ruta = format!("{ruta}?{q}");
+            }
+            if !ruta.starts_with("/login") && !ruta.starts_with("/mane") && ruta.len() < 300 {
+                app4.state::<Estado>().ajustes.lock().unwrap().ultima_pagina = Some(ruta);
+            }
+        })
         // Los enlaces a otras páginas (Hardcover, AniList, el banco…) se abren en tu navegador de siempre.
         .on_navigation(move |u| {
             if es_de_life_os(u) || u.scheme() == "about" || u.scheme() == "data" || u.scheme() == "blob" {
@@ -239,13 +349,28 @@ fn crear_principal(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         // Cerrar la ventana solo la esconde: la app sigue en la bandeja (y Ameth en la isla).
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
+            anotar_lugar_principal(&w2);
+            guardar_ajustes(&app3);
             let _ = w2.hide();
+            atajo_panel(&app3, false);
             poner_isla(&app3, true);
         }
         // Con Life OS al frente, Ameth está adentro (la burbuja) y la isla se esconde; al irte a otro programa, vuelve.
-        WindowEvent::Focused(al_frente) => poner_isla(&app3, !al_frente),
+        // Ctrl+J solo vale con la ventana al frente (afuera no le quita el atajo a otros programas).
+        WindowEvent::Focused(al_frente) => {
+            poner_isla(&app3, !al_frente);
+            atajo_panel(&app3, *al_frente);
+            if !*al_frente {
+                anotar_lugar_principal(&w2);
+                guardar_ajustes(&app3);
+            }
+        }
+        WindowEvent::Moved(_) => anotar_lugar_principal(&w2),
         // Life OS llena la ventana (menos el panel de Ameth, si está abierto).
-        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => ubicar_panel(&app3),
+        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+            ubicar_panel(&app3);
+            anotar_lugar_principal(&w2);
+        }
         _ => {}
     });
     Ok(())
@@ -822,6 +947,42 @@ struct Activa {
 
 /// Juegos que Life OS sigue (recordatorio de diarios al abrir y «¿tiraste algo?» al cerrar).
 const JUEGOS: [&str; 3] = ["zenlesszonezero.exe", "starrail.exe", "genshinimpact.exe"];
+
+/// Life OS (la isla) manda las categorías de Actividad, las mismas que editas en Actividad → Categorías.
+#[tauri::command]
+async fn companera_categorias(app: AppHandle, cats: BTreeMap<String, String>) {
+    let limpias = cats
+        .into_iter()
+        .filter(|(k, v)| k.len() < 120 && v.len() < 40)
+        .map(|(k, v)| (k.to_lowercase(), v))
+        .take(600)
+        .collect();
+    *app.state::<Estado>().categorias.lock().unwrap() = limpias;
+}
+
+/// Algo que pasó en Life OS (un hábito completo, un aviso): la compañera lo dice en un globo.
+#[tauri::command]
+async fn companera_globo(app: AppHandle, texto: String, tipo: Option<String>) {
+    let texto: String = texto.chars().take(160).collect();
+    if texto.trim().is_empty() {
+        return;
+    }
+    let estado = app.state::<Estado>();
+    let mut g = estado.globo.lock().unwrap();
+    *g = (g.0 + 1, texto, tipo.unwrap_or_default().chars().take(40).collect());
+}
+
+/// Lo que la compañera necesita saber cada poco: categorías, el último globo y si estás en una llamada.
+#[tauri::command]
+fn companera_estado(app: AppHandle) -> serde_json::Value {
+    let estado = app.state::<Estado>();
+    let g = estado.globo.lock().unwrap().clone();
+    serde_json::json!({
+        "categorias": *estado.categorias.lock().unwrap(),
+        "globo": { "id": g.0, "texto": g.1, "tipo": g.2 },
+        "llamada": estado.llamada.load(Ordering::SeqCst),
+    })
+}
 
 #[tauri::command]
 fn ventana_activa() -> Option<Activa> {
@@ -1557,6 +1718,9 @@ fn poner_atajo(app: &AppHandle, atajo: &str) {
         // Si otro programa ya usa ese atajo, prueba el de siempre.
         let _ = gs.register(ATAJOS[0].0);
     }
+    if ventana_principal(app).is_some_and(|w| w.is_focused().unwrap_or(false)) {
+        atajo_panel(app, true);
+    }
 }
 
 fn al_menu(app: &AppHandle, id: &str) {
@@ -1758,8 +1922,16 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--oculta"])))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _atajo, ev| {
-                    if ev.state() == ShortcutState::Pressed {
+                .with_handler(|app, atajo, ev| {
+                    if ev.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    let es_panel = ATAJO_PANEL.parse::<tauri_plugin_global_shortcut::Shortcut>().is_ok_and(|p| p == *atajo);
+                    if es_panel {
+                        // Crear el panel arma páginas nuevas: fuera del hilo de la ventana (en Windows, si no, se pega).
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move { alternar_panel(&app) });
+                    } else {
                         alternar_principal(app);
                     }
                 })
@@ -1782,6 +1954,9 @@ pub fn run() {
             modo_cine,
             isla_pregunta,
             abiertos,
+            companera_categorias,
+            companera_globo,
+            companera_estado,
             archivos::ordenar_descargas,
             archivos::para_lifeos,
             archivos::leer_archivo,
@@ -1804,6 +1979,8 @@ pub fn run() {
                 pregunta: Mutex::new(None),
                 soltados: Mutex::new(Vec::new()),
                 encontrados: Mutex::new(Vec::new()),
+                categorias: Mutex::new(BTreeMap::new()),
+                globo: Mutex::new((0, String::new(), String::new())),
             });
             // Al prender el computador parte escondida: solo Ameth arriba y el ícono en la bandeja.
             let oculta = std::env::args().any(|a| a == "--oculta");
