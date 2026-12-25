@@ -272,6 +272,16 @@ lienzo.addEventListener("contextmenu", e => e.preventDefault());
     programar();
     addEventListener("resize", () => { ajustarLienzo(); encuadrar(); });
     requestAnimationFrame(cuadro);
+    // El globo llega al tiro por evento (app 0.14), junto con el de la isla; la revisión cada 1,5 s queda de respaldo.
+    try {
+      window.__TAURI__.event.listen("companera-globo", (ev) => {
+        const g = ev.payload || {};
+        if (!g.id || g.id === globoVisto) return;
+        globoVisto = g.id;
+        decir(g.texto);
+        if (/habito|logro|meta|racha/.test(g.tipo || "")) hacerUna("_joy_short");
+      });
+    } catch (_) {}
     revisar(); setInterval(revisar, 1500);
     window.compania = { cambiarModo, hacerUna, animaciones: () => datos.animations.map(a => [a.name, +a.duration.toFixed(2)]) };
   } catch (e) {

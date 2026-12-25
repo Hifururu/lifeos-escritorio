@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, LogicalSize, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent, Wry,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
@@ -898,14 +898,19 @@ fn poner_companera(app: &AppHandle, ver: bool) {
 }
 
 #[tauri::command]
-fn companera_archivo(app: AppHandle, nombre: String) -> Result<tauri::ipc::Response, String> {
+async fn companera_archivo(app: AppHandle, nombre: String) -> Result<tauri::ipc::Response, String> {
     if !ARCHIVOS_C.contains(&nombre.as_str()) {
         return Err("archivo no permitido".into());
     }
     let carpeta = carpeta_companera(&app).ok_or("sin carpeta")?;
-    fs::read(carpeta.join(&nombre))
-        .map(tauri::ipc::Response::new)
-        .map_err(|e| format!("{} ({e})", carpeta.join(&nombre).display()))
+    // leer el archivo en su propio hilo (son pesados) para no frenar la fila principal
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::read(carpeta.join(&nombre))
+            .map(tauri::ipc::Response::new)
+            .map_err(|e| format!("{} ({e})", carpeta.join(&nombre).display()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -967,9 +972,15 @@ async fn companera_globo(app: AppHandle, texto: String, tipo: Option<String>) {
     if texto.trim().is_empty() {
         return;
     }
-    let estado = app.state::<Estado>();
-    let mut g = estado.globo.lock().unwrap();
-    *g = (g.0 + 1, texto, tipo.unwrap_or_default().chars().take(40).collect());
+    let tipo: String = tipo.unwrap_or_default().chars().take(40).collect();
+    let id = {
+        let estado = app.state::<Estado>();
+        let mut g = estado.globo.lock().unwrap();
+        *g = (g.0 + 1, texto.clone(), tipo.clone());
+        g.0
+    };
+    // Al tiro a la compañera (antes lo veía recién en su próxima revisión, hasta 1,5 s después).
+    let _ = app.emit_to("companera", "companera-globo", serde_json::json!({ "id": id, "texto": texto, "tipo": tipo }));
 }
 
 /// Lo que la compañera necesita saber cada poco: categorías, el último globo y si estás en una llamada.
@@ -1125,9 +1136,10 @@ fn juegos_abiertos() -> Vec<String> {
 /// Para el modo juego de las luces: cuáles de estos programas siguen abiertos (aunque estén minimizados o atrás).
 /// Así el modo termina al CERRAR el juego, no al dejarlo en segundo plano.
 #[tauri::command]
-fn abiertos(nombres: Vec<String>) -> Vec<String> {
+async fn abiertos(nombres: Vec<String>) -> Vec<String> {
     let l: Vec<String> = nombres.iter().take(20).map(|n| n.to_lowercase()).collect();
-    procesos_abiertos(&l)
+    // en su propio hilo: mirar la lista de procesos no frena la fila principal de la app
+    tauri::async_runtime::spawn_blocking(move || procesos_abiertos(&l)).await.unwrap_or_default()
 }
 
 /// Cuáles de estos nombres de .exe están en la lista de procesos (solo los nombres).
@@ -1616,12 +1628,26 @@ fn avisar(app: AppHandle, estado: tauri::State<Estado>, titulo: String, texto: S
 
 /// El sonido de los globos de aviso de la isla (el de avisos del sistema). Suena justo cuando aparece el globo.
 /// Callado si está «Silenciar avisos», en una llamada o en modo cine.
+/// Va por su propio carril (async): no espera detrás de otras tareas de la app. `pedido` = hora (ms desde 1970) en que
+/// la isla mostró el globo; si la orden llega más de 1 s tarde, no suena (mejor callado que a destiempo).
+/// Devuelve cuánto tardó, para que la isla lo anote si pasa.
 #[tauri::command]
-fn sonar(estado: tauri::State<Estado>) {
-    if estado.ajustes.lock().unwrap().silencio || estado.llamada.load(Ordering::SeqCst) || estado.cine.load(Ordering::SeqCst) {
-        return;
+async fn sonar(app: AppHandle, pedido: Option<f64>) -> serde_json::Value {
+    let ahora = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as f64)
+        .unwrap_or(0.0);
+    let tarde = pedido.map(|p| (ahora - p).max(0.0)).unwrap_or(0.0);
+    let callado = {
+        let estado = app.state::<Estado>();
+        let silencio = estado.ajustes.lock().unwrap().silencio;
+        silencio || estado.llamada.load(Ordering::SeqCst) || estado.cine.load(Ordering::SeqCst)
+    };
+    let suena = !callado && tarde <= 1000.0;
+    if suena {
+        sonar_so();
     }
-    sonar_so();
+    serde_json::json!({ "tarde": tarde as u64, "sono": suena, "callado": callado })
 }
 
 #[cfg(windows)]

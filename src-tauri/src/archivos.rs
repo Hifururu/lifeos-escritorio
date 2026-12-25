@@ -179,8 +179,7 @@ pub struct MovidoVisto {
 // ---------------------------------------------------------------- ordenar Descargas
 
 /// Ordena Descargas (la isla lo pide una vez al día; `hoy` = «AAAA-MM-DD» del PC). Devuelve lo que movió.
-#[tauri::command]
-pub fn ordenar_descargas(app: AppHandle, hoy: String, forzar: Option<bool>) -> Result<Vec<MovidoVisto>, String> {
+fn ordenar_descargas_bloq(app: AppHandle, hoy: String, forzar: Option<bool>) -> Result<Vec<MovidoVisto>, String> {
     let estado = app.state::<Estado>();
     {
         let a = estado.ajustes.lock().unwrap();
@@ -311,8 +310,7 @@ pub struct PorSubir {
 }
 
 /// Lo que espera en «Para Life OS» (crea las carpetas la primera vez). Solo archivos quietos hace 5 s o más.
-#[tauri::command]
-pub fn para_lifeos(app: AppHandle) -> Vec<PorSubir> {
+fn para_lifeos_bloq(app: AppHandle) -> Vec<PorSubir> {
     let Some(base) = carpeta_para(&app) else { return Vec::new() };
     for (sub, _) in SUBCARPETAS {
         let _ = fs::create_dir_all(base.join(sub));
@@ -352,8 +350,7 @@ fn dentro_de(ruta: &Path, carpeta: &Path) -> bool {
 }
 
 /// Lee un archivo para subirlo: solo de «Para Life OS» o uno que acabas de soltar sobre la isla.
-#[tauri::command]
-pub fn leer_archivo(app: AppHandle, ruta: String) -> Result<tauri::ipc::Response, String> {
+fn leer_archivo_bloq(app: AppHandle, ruta: String) -> Result<tauri::ipc::Response, String> {
     let p = PathBuf::from(&ruta);
     let soltado = app.state::<Estado>().soltados.lock().unwrap().iter().any(|s| s == &p);
     let permitido = soltado || carpeta_para(&app).map_or(false, |c| dentro_de(&p, &c));
@@ -371,8 +368,7 @@ pub fn leer_archivo(app: AppHandle, ruta: String) -> Result<tauri::ipc::Response
 }
 
 /// Después de subirlo, el archivo pasa a «Para Life OS\Subidos» (no se borra).
-#[tauri::command]
-pub fn archivo_subido(app: AppHandle, ruta: String) -> Result<String, String> {
+fn archivo_subido_bloq(app: AppHandle, ruta: String) -> Result<String, String> {
     let base = carpeta_para(&app).ok_or("Sin Escritorio")?;
     let p = PathBuf::from(&ruta);
     if !dentro_de(&p, &base) || dentro_de(&p, &base.join("Subidos")) {
@@ -548,4 +544,32 @@ pub fn abrir(app: &AppHandle, n: &str, solo_carpeta: bool) -> Result<String, Str
         app.opener().open_path(ruta.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())?;
         Ok(format!("Abrí «{nombre}»"))
     }
+}
+
+/// `ordenar_descargas` en su propio hilo: trabajo con archivos que no debe frenar la fila principal de la app (ahí van el sonido
+/// de los avisos, mover la isla, etc.).
+#[tauri::command]
+pub async fn ordenar_descargas(app: AppHandle, hoy: String, forzar: Option<bool>) -> Result<Vec<MovidoVisto>, String> {
+    tauri::async_runtime::spawn_blocking(move || ordenar_descargas_bloq(app, hoy, forzar)).await.map_err(|e| e.to_string())?
+}
+
+/// `para_lifeos` en su propio hilo: trabajo con archivos que no debe frenar la fila principal de la app (ahí van el sonido
+/// de los avisos, mover la isla, etc.).
+#[tauri::command]
+pub async fn para_lifeos(app: AppHandle) -> Vec<PorSubir> {
+    tauri::async_runtime::spawn_blocking(move || para_lifeos_bloq(app)).await.unwrap_or_default()
+}
+
+/// `leer_archivo` en su propio hilo: trabajo con archivos que no debe frenar la fila principal de la app (ahí van el sonido
+/// de los avisos, mover la isla, etc.).
+#[tauri::command]
+pub async fn leer_archivo(app: AppHandle, ruta: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || leer_archivo_bloq(app, ruta)).await.map_err(|e| e.to_string())?
+}
+
+/// `archivo_subido` en su propio hilo: trabajo con archivos que no debe frenar la fila principal de la app (ahí van el sonido
+/// de los avisos, mover la isla, etc.).
+#[tauri::command]
+pub async fn archivo_subido(app: AppHandle, ruta: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || archivo_subido_bloq(app, ruta)).await.map_err(|e| e.to_string())?
 }
