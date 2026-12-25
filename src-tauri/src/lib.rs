@@ -213,6 +213,35 @@ fn mostrar_principal(app: &AppHandle, ruta: Option<String>) {
     let _ = w.set_focus();
 }
 
+/// Mac: la app no tiene ícono en el Dock (vive en la notch y en el ícono de la barra de menú), así «Salir» del Dock no
+/// la cierra sin querer. Menú propio: Cmd+W y Cmd+Q solo esconden la ventana de Life OS (la notch sigue); para cerrar la
+/// app de verdad está «Salir» en el ícono de la barra de menú. Edición queda para copiar y pegar con el teclado.
+fn menu_mac(app: &AppHandle) -> tauri::Result<()> {
+    let cerrar = MenuItemBuilder::with_id("esconder_principal", "Cerrar ventana").accelerator("CmdOrCtrl+W").build(app)?;
+    let esconder = MenuItemBuilder::with_id("esconder_principal_q", "Esconder Life OS").accelerator("CmdOrCtrl+Q").build(app)?;
+    let app_menu = SubmenuBuilder::new(app, "Life OS").item(&cerrar).item(&esconder).build()?;
+    let edicion = SubmenuBuilder::new(app, "Edición")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    let menu = MenuBuilder::new(app).item(&app_menu).item(&edicion).build()?;
+    app.set_menu(menu)?;
+    // Solo estos dos: los del ícono de la barra de menú los atiende la bandeja.
+    app.on_menu_event(|app, ev| {
+        if matches!(ev.id().as_ref(), "esconder_principal" | "esconder_principal_q") {
+            if let Some(w) = ventana_principal(app) {
+                let _ = w.close(); // no la cierra: CloseRequested la esconde y deja la notch
+            }
+        }
+    });
+    Ok(())
+}
+
 fn alternar_principal(app: &AppHandle) {
     if let Some(w) = ventana_principal(app) {
         let al_frente = w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false);
@@ -2094,6 +2123,11 @@ pub fn run() {
             vigilar_contexto(&h);
             vigilar_mouse_notch(&h);
             crear_bandeja(&h)?;
+            if NOTCH {
+                #[cfg(target_os = "macos")]
+                let _ = h.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                menu_mac(&h)?;
+            }
             poner_atajo(&h, &ajustes.atajo);
             revisar_actualizaciones(&h);
             Ok(())

@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "lifeos"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "objc2",
  "serde",
