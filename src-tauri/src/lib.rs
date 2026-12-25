@@ -379,12 +379,26 @@ fn crear_principal(app: &AppHandle, visible: bool) -> tauri::Result<()> {
 /// Altura desde arriba de la pantalla: en Mac queda bajo la barra de menú.
 const ARRIBA: f64 = if cfg!(target_os = "macos") { 34.0 } else { 4.0 };
 
+/// En el Mac la isla es una falsa notch: negra, pegada al borde de arriba al centro de la pantalla principal, encima de
+/// la barra de menú, en todos los escritorios. No se arrastra (maqueta del 25 dic 2026).
+const NOTCH: bool = cfg!(target_os = "macos");
+
 /// Pone la isla donde la dejaste (en cualquier monitor) o, si no, arriba al centro de la pantalla principal.
 /// `ancho` va en puntos de la página; se pasa a píxeles con la escala de la ventana.
 fn centrar_isla(w: &WebviewWindow, ancho: f64) {
     w.app_handle().state::<Estado>().arrastrando.store(false, Ordering::SeqCst);
     let escala = w.scale_factor().unwrap_or(1.0);
     let ancho_px = (ancho * escala).round() as i32;
+    if NOTCH {
+        // Siempre arriba al centro de la pantalla principal (la de la barra de menú), tocando el borde.
+        let monitor = w.primary_monitor().ok().flatten().or_else(|| w.current_monitor().ok().flatten());
+        if let Some(m) = monitor {
+            let (p, t) = (m.position(), m.size());
+            let ancho_px = (ancho * m.scale_factor()).round() as i32;
+            let _ = w.set_position(PhysicalPosition::new(p.x + (t.width as i32 - ancho_px) / 2, p.y));
+        }
+        return;
+    }
     let pregunta = *w.app_handle().state::<Estado>().pregunta.lock().unwrap();
     if let Some((cx, arriba)) = pregunta {
         let _ = w.set_position(PhysicalPosition::new(cx - ancho_px / 2, arriba));
@@ -412,7 +426,7 @@ fn centrar_isla(w: &WebviewWindow, ancho: f64) {
 
 /// Al soltar a Ameth (o moverla), se recuerda dónde quedó: el centro de la esfera y el borde de arriba.
 fn recordar_isla(w: &WebviewWindow, pos: PhysicalPosition<i32>) {
-    if !w.app_handle().state::<Estado>().arrastrando.load(Ordering::SeqCst) {
+    if NOTCH || !w.app_handle().state::<Estado>().arrastrando.load(Ordering::SeqCst) {
         return;
     }
     let ancho = w.outer_size().map(|t| t.width as i32).unwrap_or(0);
@@ -438,12 +452,71 @@ fn poner_isla(app: &AppHandle, ver: bool) {
         let ver = ver && activada && !completa;
         let _ = w.eval(&format!("window.ManeOculta = {};", !ver));
         let _ = if ver { w.show() } else { w.hide() };
+        if ver {
+            nivel_notch(&w);
+        }
     }
+}
+
+/// Mac: la notch va encima de la barra de menú (nivel de la barra de estado), en todos los escritorios, quieta en
+/// Mission Control, fuera de Cmd+` y sin acompañar a los programas en pantalla completa (ahí no se ve).
+#[cfg(target_os = "macos")]
+fn nivel_notch(w: &WebviewWindow) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    let Ok(puntero) = w.ns_window() else { return };
+    let puntero = puntero as usize;
+    let _ = w.run_on_main_thread(move || {
+        if puntero == 0 {
+            return;
+        }
+        // NSStatusWindowLevel = 25 (la barra de menú es 24).
+        // canJoinAllSpaces (1) | stationary (16) | ignoresCycle (64) | fullScreenNone (512).
+        let comportamiento: usize = 1 | 16 | 64 | 512;
+        // SAFETY: es el NSWindow de esta ventana (Tauri lo entrega) y se usa en el hilo principal, como pide AppKit.
+        unsafe {
+            let ventana = &*(puntero as *const AnyObject);
+            let _: () = msg_send![ventana, setLevel: 25isize];
+            let _: () = msg_send![ventana, setCollectionBehavior: comportamiento];
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn nivel_notch(_w: &WebviewWindow) {}
+
+/// Mac: cada 0,1 s mira si el mouse está sobre la notch y se lo cuenta a la página (así crece al pasar el mouse
+/// aunque la ventana no esté activa, que en Mac la página no siempre lo nota).
+fn vigilar_mouse_notch(app: &AppHandle) {
+    if !NOTCH {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut antes = false;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let Some(w) = app.get_webview_window("isla") else { continue };
+            if !w.is_visible().unwrap_or(false) {
+                antes = false;
+                continue;
+            }
+            let (Ok(c), Ok(p), Ok(t)) = (app.cursor_position(), w.outer_position(), w.outer_size()) else { continue };
+            // Un poco más arriba cuenta (el mouse pegado al borde de la pantalla).
+            let dentro = c.x >= p.x as f64 && c.x < (p.x + t.width as i32) as f64 && c.y >= p.y as f64 - 4.0
+                && c.y < (p.y + t.height as i32) as f64;
+            if dentro != antes {
+                antes = dentro;
+                let _ = w.eval(&format!("window.AmethNotchMouse&&window.AmethNotchMouse({dentro})"));
+            }
+        }
+    });
 }
 
 fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let app2 = app.clone();
-    let w = WebviewWindowBuilder::new(app, "isla", WebviewUrl::External(url("/mane/isla?modo=esfera")))
+    let ruta = if NOTCH { "/mane/isla?modo=esfera&forma=notch" } else { "/mane/isla?modo=esfera" };
+    let w = WebviewWindowBuilder::new(app, "isla", WebviewUrl::External(url(ruta)))
         // La isla nunca se va a otra página: un enlace de Life OS se abre en la ventana principal (y uno de afuera, en
         // el navegador). Así un aviso con enlace no la deja «pegada» mostrando otra página.
         .on_navigation(move |u| {
@@ -475,6 +548,7 @@ fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         .user_agent(&agente())
         .build()?;
     centrar_isla(&w, 110.0);
+    nivel_notch(&w);
     let w2 = w.clone();
     let app3 = app.clone();
     w.on_window_event(move |ev| match ev {
@@ -1566,6 +1640,7 @@ fn isla_pregunta(app: AppHandle, ver: bool, monitor: Option<(i32, i32, i32, i32)
         centrar_isla(&w, ancho);
         let _ = w.eval("window.ManeOculta = false;");
         let _ = w.show();
+        nivel_notch(&w);
     } else {
         *app.state::<Estado>().pregunta.lock().unwrap() = None;
         centrar_isla(&w, ancho);
@@ -1668,6 +1743,9 @@ fn sonar_so() {
 /// Mantener apretada la esfera y moverla: la ventana se arrastra con el mouse (a cualquier monitor).
 #[tauri::command]
 fn arrastrar_isla(app: AppHandle) {
+    if NOTCH {
+        return; // la notch del Mac no se mueve
+    }
     if let Some(w) = app.get_webview_window("isla") {
         app.state::<Estado>().arrastrando.store(true, Ordering::SeqCst);
         let _ = w.start_dragging();
@@ -2014,6 +2092,7 @@ pub fn run() {
             crear_isla(&h, ajustes.isla && oculta)?;
             // La compañera chibi de la v0.3.0 se quitó: Ameth vive en la isla (plan del 30 nov 2026).
             vigilar_contexto(&h);
+            vigilar_mouse_notch(&h);
             crear_bandeja(&h)?;
             poner_atajo(&h, &ajustes.atajo);
             revisar_actualizaciones(&h);
