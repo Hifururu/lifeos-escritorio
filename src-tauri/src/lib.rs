@@ -2097,6 +2097,10 @@ pub fn run() {
             sonar
         ])
         .setup(|app| {
+            // Mac: sin ícono en el Dock. Tiene que quedar dicho aquí, antes de que la app termine de abrir: si se cambia
+            // después, el Mac lo vuelve a poner al terminar de abrirla (eso pasó en la 0.15.1). Info.plist dice lo mismo.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let h = app.handle().clone();
             let ajustes = leer_ajustes(&h);
             app.manage(Estado {
@@ -2124,8 +2128,6 @@ pub fn run() {
             vigilar_mouse_notch(&h);
             crear_bandeja(&h)?;
             if NOTCH {
-                #[cfg(target_os = "macos")]
-                let _ = h.set_activation_policy(tauri::ActivationPolicy::Accessory);
                 menu_mac(&h)?;
             }
             poner_atajo(&h, &ajustes.atajo);
