@@ -5,6 +5,7 @@
 //! teclado, el ícono en la bandeja y abrirse sola al prender el computador.
 
 mod archivos;
+mod mac;
 
 use std::{
     collections::BTreeMap,
@@ -491,6 +492,12 @@ fn poner_isla(app: &AppHandle, ver: bool) {
 /// Mission Control, fuera de Cmd+` y sin acompañar a los programas en pantalla completa (ahí no se ve).
 #[cfg(target_os = "macos")]
 fn nivel_notch(w: &WebviewWindow) {
+    nivel_notch_con(w, false);
+}
+
+/// `sobre_completa`: mientras pregunta «¿Modo cine?» se deja ver encima de un video en pantalla completa.
+#[cfg(target_os = "macos")]
+fn nivel_notch_con(w: &WebviewWindow, sobre_completa: bool) {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
     let Ok(puntero) = w.ns_window() else { return };
@@ -501,7 +508,8 @@ fn nivel_notch(w: &WebviewWindow) {
         }
         // NSStatusWindowLevel = 25 (la barra de menú es 24).
         // canJoinAllSpaces (1) | stationary (16) | ignoresCycle (64) | fullScreenNone (512).
-        let comportamiento: usize = 1 | 16 | 64 | 512;
+        // Preguntando: fullScreenAuxiliary (256) en vez de fullScreenNone (512).
+        let comportamiento: usize = 1 | 16 | 64 | if sobre_completa { 256 } else { 512 };
         // SAFETY: es el NSWindow de esta ventana (Tauri lo entrega) y se usa en el hilo principal, como pide AppKit.
         unsafe {
             let ventana = &*(puntero as *const AnyObject);
@@ -513,6 +521,9 @@ fn nivel_notch(w: &WebviewWindow) {
 
 #[cfg(not(target_os = "macos"))]
 fn nivel_notch(_w: &WebviewWindow) {}
+
+#[cfg(not(target_os = "macos"))]
+fn nivel_notch_con(_w: &WebviewWindow, _sobre_completa: bool) {}
 
 /// Mac: cada 0,1 s mira si el mouse está sobre la notch y se lo cuenta a la página (así crece al pasar el mouse
 /// aunque la ventana no esté activa, que en Mac la página no siempre lo nota).
@@ -1225,7 +1236,12 @@ fn en_uso(cual: &str) -> bool {
     false
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn en_uso(cual: &str) -> bool {
+    cual == "microphone" && mac::microfono_en_uso()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn en_uso(_cual: &str) -> bool {
     false
 }
@@ -1275,7 +1291,12 @@ fn procesos_abiertos(buscados: &[String]) -> Vec<String> {
     out
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn procesos_abiertos(buscados: &[String]) -> Vec<String> {
+    mac::abiertos(buscados)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn procesos_abiertos(_buscados: &[String]) -> Vec<String> {
     Vec::new()
 }
@@ -1325,7 +1346,12 @@ fn disco() -> (f64, f64) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn disco() -> (f64, f64) {
+    mac::disco()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn disco() -> (f64, f64) {
     (0.0, 0.0)
 }
@@ -1380,8 +1406,28 @@ fn suspender_so() {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn suspender_so() {}
 
-/// En Mac todavía no: Ameth se guía solo por la hora.
-#[cfg(not(windows))]
+/// Mac (parte 2, 25 dic 2026): programa al frente (solo el nombre, sin título), pantalla completa y tiempo sin uso.
+/// La cámara, el micrófono, los juegos y el disco los completa `vigilar_contexto`.
+#[cfg(target_os = "macos")]
+fn ventana_activa_so() -> Option<Activa> {
+    let f = mac::frente()?;
+    Some(Activa {
+        exe: f.exe,
+        titulo: String::new(),
+        completa: f.completa,
+        inactivo: f.inactivo,
+        monitor: f.monitor,
+        camara: false,
+        microfono: false,
+        registrar: true,
+        ordenes: true,
+        juegos: Vec::new(),
+        disco_libre: 0.0,
+        disco_total: 0.0,
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn ventana_activa_so() -> Option<Activa> {
     None
 }
@@ -1437,7 +1483,9 @@ fn vigilar_contexto(app: &AppHandle) {
                 _ => true,
             }
         });
-        let completa = v.completa && misma_pantalla && !v.titulo.is_empty() && exe != "explorer.exe" && exe != propio;
+        // En el Mac no se lee el título de la ventana; el Finder es el escritorio.
+        let con_titulo = NOTCH || !v.titulo.is_empty();
+        let completa = v.completa && misma_pantalla && con_titulo && exe != "explorer.exe" && exe != "finder" && exe != propio;
         let estado = app.state::<Estado>();
         // Mientras la isla pregunta algo, tocarla o acercar el mouse no la esconde ni la mueve.
         if estado.pregunta.lock().unwrap().is_some() && exe == propio {
@@ -1533,8 +1581,28 @@ fn tecla_multimedia(vk: u8, veces: u32) {
     }
 }
 
-#[cfg(not(windows))]
-fn tecla_multimedia(_vk: u8, _veces: u32) {}
+/// Música y volumen: en Windows con las teclas multimedia; en el Mac, volumen y silencio con AppleScript.
+#[cfg(windows)]
+fn sonido(orden: &str) -> Result<String, String> {
+    let (vk, veces, texto) = match orden {
+        "musica" => (0xB3, 1, "Música: pausa / seguir"),
+        "volumen_mas" => (0xAF, 5, "Volumen más alto"),
+        "volumen_menos" => (0xAE, 5, "Volumen más bajo"),
+        _ => (0xAD, 1, "Sonido silenciado / activado"),
+    };
+    tecla_multimedia(vk, veces);
+    Ok(texto.into())
+}
+
+#[cfg(target_os = "macos")]
+fn sonido(orden: &str) -> Result<String, String> {
+    mac::sonido(orden)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn sonido(_orden: &str) -> Result<String, String> {
+    Err("No disponible en este sistema".into())
+}
 
 #[cfg(windows)]
 fn bloquear_so() {
@@ -1611,22 +1679,7 @@ fn ejecutar(app: AppHandle, orden: String, valor: Option<String>) -> Result<Stri
             }
             Ok(format!("Abrí {} página(s)", urls.len()))
         }
-        "musica" => {
-            tecla_multimedia(0xB3, 1);
-            Ok("Música: pausa / seguir".into())
-        }
-        "volumen_mas" => {
-            tecla_multimedia(0xAF, 5);
-            Ok("Volumen más alto".into())
-        }
-        "volumen_menos" => {
-            tecla_multimedia(0xAE, 5);
-            Ok("Volumen más bajo".into())
-        }
-        "silenciar" => {
-            tecla_multimedia(0xAD, 1);
-            Ok("Sonido silenciado / activado".into())
-        }
+        "musica" | "volumen_mas" | "volumen_menos" | "silenciar" => sonido(&orden),
         "bloquear" => {
             bloquear_so();
             Ok("Pantalla bloqueada".into())
@@ -1669,10 +1722,11 @@ fn isla_pregunta(app: AppHandle, ver: bool, monitor: Option<(i32, i32, i32, i32)
         centrar_isla(&w, ancho);
         let _ = w.eval("window.ManeOculta = false;");
         let _ = w.show();
-        nivel_notch(&w);
+        nivel_notch_con(&w, true);
     } else {
         *app.state::<Estado>().pregunta.lock().unwrap() = None;
         centrar_isla(&w, ancho);
+        nivel_notch(&w);
         let al_frente = ventana_principal(&app).map(|v| v.is_focused().unwrap_or(false)).unwrap_or(false);
         poner_isla(&app, !al_frente);
     }
@@ -2094,6 +2148,9 @@ pub fn run() {
             archivos::para_lifeos,
             archivos::leer_archivo,
             archivos::archivo_subido,
+            archivos::info_encontrado,
+            archivos::leer_encontrado,
+            archivos::guardar_recibido,
             sonar
         ])
         .setup(|app| {

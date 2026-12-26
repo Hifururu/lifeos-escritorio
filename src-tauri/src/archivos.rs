@@ -573,3 +573,105 @@ pub async fn leer_archivo(app: AppHandle, ruta: String) -> Result<tauri::ipc::Re
 pub async fn archivo_subido(app: AppHandle, ruta: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || archivo_subido_bloq(app, ruta)).await.map_err(|e| e.to_string())?
 }
+
+// ---------------------------------------------------------------- envíos entre el PC y el Mac (25 dic 2026)
+//
+// Ameth: «manda este archivo al Mac». El equipo que lo tiene lee un resultado de su última búsqueda (nunca otra ruta)
+// y la isla lo sube a Life OS en partes; el otro equipo lo baja cuando está despierto y aquí se guarda en Descargas.
+
+/// Máximo para mandar un archivo al otro equipo (Life OS lo recibe en partes de 8 MB; más pesado no le cabe bien).
+pub const MAX_ENVIO: u64 = 50_000_000;
+
+#[derive(Serialize)]
+pub struct InfoEncontrado {
+    nombre: String,
+    bytes: u64,
+}
+
+fn encontrado(app: &AppHandle, n: u32) -> Result<PathBuf, String> {
+    let ruta = app
+        .state::<Estado>()
+        .encontrados
+        .lock()
+        .unwrap()
+        .get((n as usize).wrapping_sub(1))
+        .cloned()
+        .ok_or("Ese resultado ya no está (busca de nuevo).")?;
+    if !ruta.is_file() {
+        return Err("Ese archivo ya no está ahí.".into());
+    }
+    Ok(ruta)
+}
+
+/// Nombre y tamaño del resultado `n` de la última búsqueda.
+#[tauri::command]
+pub async fn info_encontrado(app: AppHandle, n: u32) -> Result<InfoEncontrado, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = encontrado(&app, n)?;
+        let bytes = fs::metadata(&r).map_err(|e| e.to_string())?.len();
+        Ok(InfoEncontrado { nombre: nombre_carpeta(&r), bytes })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Los bytes del resultado `n` de la última búsqueda (hasta 50 MB), para mandarlo al otro equipo.
+#[tauri::command]
+pub async fn leer_encontrado(app: AppHandle, n: u32) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = encontrado(&app, n)?;
+        let m = fs::metadata(&r).map_err(|e| e.to_string())?;
+        if m.len() > MAX_ENVIO {
+            return Err(format!("«{}» pesa más de 50 MB.", nombre_carpeta(&r)));
+        }
+        Ok(tauri::ipc::Response::new(fs::read(&r).map_err(|e| e.to_string())?))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Guarda en Descargas un archivo que llegó del otro equipo. Nunca reemplaza nada («nombre (2)»). Devuelve el nombre
+/// con que quedó. El nombre viene en la cabecera «x-nombre» (encodeURIComponent) y los bytes en el cuerpo.
+#[tauri::command]
+pub async fn guardar_recibido(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(datos) = request.body() else {
+        return Err("Faltan los datos del archivo.".into());
+    };
+    let datos = datos.clone();
+    if datos.len() as u64 > MAX_ENVIO {
+        return Err("El archivo pesa más de 50 MB.".into());
+    }
+    let nombre = request.headers().get("x-nombre").and_then(|v| v.to_str().ok()).map(desescapar).unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let limpio: String =
+            nombre.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect();
+        let limpio: String = limpio.trim().trim_start_matches('.').chars().take(150).collect();
+        let limpio = if limpio.is_empty() { "archivo".to_string() } else { limpio };
+        let descargas = app.path().download_dir().map_err(|e| e.to_string())?;
+        fs::create_dir_all(&descargas).map_err(|e| e.to_string())?;
+        let destino = libre(&descargas, &limpio);
+        fs::write(&destino, &datos).map_err(|e| e.to_string())?;
+        Ok(nombre_carpeta(&destino))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Deshace el encodeURIComponent de la isla.
+fn desescapar(t: &str) -> String {
+    let b = t.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = t.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
