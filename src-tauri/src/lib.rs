@@ -348,6 +348,9 @@ fn crear_principal(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let app4 = app.clone();
     let pagina = tauri::webview::WebviewBuilder::new("principal", WebviewUrl::External(url(&pagina_inicial(app))))
         .user_agent(&agente())
+        // Sin esto la app se queda con el arrastre (para recibir archivos) y la página no puede arrastrar nada
+        // por dentro (la Mesa): sale el ícono de bloqueado. Así la página recibe todo, archivos incluidos.
+        .disable_drag_drop_handler()
         .initialization_script(NAVEGAR_JS)
         // Anota la página en que vas, para abrir ahí la próxima vez.
         .on_page_load(move |_w, carga| {
