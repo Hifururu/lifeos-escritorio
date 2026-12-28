@@ -1843,7 +1843,8 @@ fn arrastrar_isla(app: AppHandle) {
 fn ajustar_isla(app: AppHandle, ancho: f64, alto: f64) {
     if let Some(w) = app.get_webview_window("isla") {
         let ancho = ancho.clamp(60.0, 760.0).ceil();
-        let alto = alto.clamp(30.0, 1000.0).ceil();
+        // 20 como mínimo: en el Mac la notch en reposo mide 24 (el alto de la barra de menú) y no debe tapar más
+        let alto = alto.clamp(20.0, 1000.0).ceil();
         let _ = w.set_size(LogicalSize::new(ancho, alto));
         centrar_isla(&w, ancho);
     }
