@@ -366,6 +366,10 @@ fn crear_principal(app: &AppHandle, visible: bool) -> tauri::Result<()> {
             }
         })
         // Los enlaces a otras páginas (Hardcover, AniList, el banco…) se abren en tu navegador de siempre.
+        .on_new_window({
+            let app5 = app.clone();
+            move |u, _| pestana_nueva(&app5, &u)
+        })
         .on_navigation(move |u| {
             if es_de_life_os(u) || u.scheme() == "about" || u.scheme() == "data" || u.scheme() == "blob" {
                 true
@@ -559,7 +563,9 @@ fn vigilar_mouse_notch(app: &AppHandle) {
 fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let app2 = app.clone();
     let ruta = if NOTCH { "/mane/isla?modo=esfera&forma=notch" } else { "/mane/isla?modo=esfera" };
+    let app6 = app.clone();
     let w = WebviewWindowBuilder::new(app, "isla", WebviewUrl::External(url(ruta)))
+        .on_new_window(move |u, _| pestana_nueva(&app6, &u))
         // La isla nunca se va a otra página: un enlace de Life OS se abre en la ventana principal (y uno de afuera, en
         // el navegador). Así un aviso con enlace no la deja «pegada» mostrando otra página.
         .on_navigation(move |u| {
@@ -616,6 +622,28 @@ fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
 
 // ---------------------------------------------------------------- hablar con Ameth (el proyecto Ameth en Claude)
 //
+/// Pestañas nuevas (enlaces con target="_blank" o window.open). Sin este manejo, Windows las descarta en silencio y el
+/// enlace «no hace nada». Los inicios de sesión de Google o Apple y la revisión «no eres un robot» siguen en la app
+/// (ventana emergente normal); un enlace de Life OS se abre en la ventana principal; todo lo demás, en el navegador.
+fn pestana_nueva(app: &AppHandle, u: &Url) -> tauri::webview::NewWindowResponse<tauri::Wry> {
+    let host = u.host_str().unwrap_or("");
+    let emergentes = ["accounts.google.com", "appleid.apple.com", "challenges.cloudflare.com"];
+    if u.scheme() == "https" && emergentes.iter().any(|h| host == *h || host.ends_with(&format!(".{h}"))) {
+        return tauri::webview::NewWindowResponse::Allow;
+    }
+    if es_de_life_os(u) {
+        let ruta = match u.query() {
+            Some(q) => format!("{}?{}", u.path(), q),
+            None => u.path().to_string(),
+        };
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move { mostrar_principal(&app2, Some(ruta)) });
+    } else if matches!(u.scheme(), "http" | "https" | "mailto") {
+        let _ = app.opener().open_url(u.as_str(), None::<&str>);
+    }
+    tauri::webview::NewWindowResponse::Deny
+}
+
 // Una ventana aparte con claude.ai adentro. Cerrarla solo la esconde, así la conversación sigue donde la dejaste.
 // La sesión de Claude queda guardada en la app (igual que la de Life OS).
 
@@ -690,6 +718,10 @@ fn crear_ameth(app: &AppHandle, u: Url) -> tauri::Result<()> {
         .background_color(tauri::window::Color(11, 13, 23, 255))
         .user_agent(&agente_claude)
         .initialization_script(&format!("window.__lifeosPiel = {piel};\n{PIEL_AMETH}"))
+        .on_new_window({
+            let app7 = app.clone();
+            move |u, _| pestana_nueva(&app7, &u)
+        })
         .on_navigation(move |u| {
             if queda_en_ameth(u) {
                 true
@@ -846,6 +878,10 @@ fn mostrar_panel(app: &AppHandle, direccion: Option<String>) {
         .user_agent(&agente_claude)
         .background_color(tauri::window::Color(11, 13, 23, 255))
         .initialization_script(&format!("window.__lifeosPiel = {piel};\n{PIEL_AMETH}"))
+        .on_new_window({
+            let app8 = app.clone();
+            move |u, _| pestana_nueva(&app8, &u)
+        })
         .on_navigation(move |u| {
             if queda_en_ameth(u) {
                 true
