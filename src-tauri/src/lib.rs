@@ -625,7 +625,14 @@ fn crear_isla(app: &AppHandle, visible: bool) -> tauri::Result<()> {
 /// Pestañas nuevas (enlaces con target="_blank" o window.open). Sin este manejo, Windows las descarta en silencio y el
 /// enlace «no hace nada». Los inicios de sesión de Google o Apple y la revisión «no eres un robot» siguen en la app
 /// (ventana emergente normal); un enlace de Life OS se abre en la ventana principal; todo lo demás, en el navegador.
+/// Deja en Life OS (app_reportes, tipo «enlace») qué pasó con un enlace: solo el sitio, no la dirección completa.
+fn reportar_enlace(app: &AppHandle, via: &str, u: &Url) {
+    let host = u.host_str().unwrap_or("").replace(['"', '\\'], "");
+    reportar_a_life_os(app, &format!("JSON.stringify({{tipo:'enlace',via:'{via}',sitio:'{host}'}})"));
+}
+
 fn pestana_nueva(app: &AppHandle, u: &Url) -> tauri::webview::NewWindowResponse<tauri::Wry> {
+    reportar_enlace(app, "pestana", u);
     let host = u.host_str().unwrap_or("");
     let emergentes = ["accounts.google.com", "appleid.apple.com", "challenges.cloudflare.com"];
     if u.scheme() == "https" && emergentes.iter().any(|h| host == *h || host.ends_with(&format!(".{h}"))) {
@@ -691,6 +698,8 @@ fn mostrar_ameth(app: &AppHandle, direccion: Option<String>) {
 
 /// Colores, fondo y letras de Life OS encima de claude.ai (solo apariencia).
 const PIEL_AMETH: &str = include_str!("../../src/piel-ameth.js");
+/// Atrapa los clics en enlaces de afuera del chat de Ameth para que se abran en el navegador (ver el archivo).
+const ENLACES_AMETH: &str = include_str!("../../src/enlaces-ameth.js");
 /// Revisa si la piel quedó puesta y qué nombres de colores usa Claude (sin leer textos), para ajustarla.
 const DIAG_AMETH: &str = include_str!("../../src/diag-ameth.js");
 static REPORTES_AMETH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -717,7 +726,7 @@ fn crear_ameth(app: &AppHandle, u: Url) -> tauri::Result<()> {
         .theme(Some(tauri::Theme::Dark))
         .background_color(tauri::window::Color(11, 13, 23, 255))
         .user_agent(&agente_claude)
-        .initialization_script(&format!("window.__lifeosPiel = {piel};\n{PIEL_AMETH}"))
+        .initialization_script(&format!("window.__lifeosPiel = {piel};\n{PIEL_AMETH}\n{ENLACES_AMETH}"))
         .on_new_window({
             let app7 = app.clone();
             move |u, _| pestana_nueva(&app7, &u)
@@ -726,6 +735,7 @@ fn crear_ameth(app: &AppHandle, u: Url) -> tauri::Result<()> {
             if queda_en_ameth(u) {
                 true
             } else if matches!(u.scheme(), "http" | "https") {
+                reportar_enlace(&app2, "ventana_ameth", u);
                 let _ = app2.opener().open_url(u.as_str(), None::<&str>);
                 false
             } else {
@@ -877,7 +887,7 @@ fn mostrar_panel(app: &AppHandle, direccion: Option<String>) {
     let claude = tauri::webview::WebviewBuilder::new("ameth-panel", WebviewUrl::External(u))
         .user_agent(&agente_claude)
         .background_color(tauri::window::Color(11, 13, 23, 255))
-        .initialization_script(&format!("window.__lifeosPiel = {piel};\n{PIEL_AMETH}"))
+        .initialization_script(&format!("window.__lifeosPiel = {piel};\n{PIEL_AMETH}\n{ENLACES_AMETH}"))
         .on_new_window({
             let app8 = app.clone();
             move |u, _| pestana_nueva(&app8, &u)
@@ -887,6 +897,7 @@ fn mostrar_panel(app: &AppHandle, direccion: Option<String>) {
                 true
             } else {
                 if matches!(u.scheme(), "http" | "https") {
+                    reportar_enlace(&app2, "panel", u);
                     let _ = app2.opener().open_url(u.as_str(), None::<&str>);
                 }
                 false
